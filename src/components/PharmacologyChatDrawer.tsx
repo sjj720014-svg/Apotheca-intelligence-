@@ -216,7 +216,7 @@ export function PharmacologyChatDrawer({
 
   const containerClass =
     variant === 'embedded'
-      ? 'flex h-[calc(100dvh-150px)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-[#DCE3ED] bg-white dark:border-[#233552] dark:bg-[#15233A] animate-apotheca-enter'
+      ? 'flex h-[calc(100dvh-236px)] min-h-[340px] flex-col overflow-hidden rounded-2xl border border-[#DCE3ED] bg-white lg:h-[calc(100dvh-170px)] lg:min-h-[520px] dark:border-[#233552] dark:bg-[#15233A] animate-apotheca-enter'
       : 'fixed inset-y-0 right-0 z-50 flex h-[100dvh] w-full max-w-lg flex-col border-l border-[#DCE3ED] bg-white shadow-2xl dark:border-[#233552] dark:bg-[#15233A]';
 
   return (

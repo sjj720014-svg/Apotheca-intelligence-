@@ -502,7 +502,7 @@ export function ConnectMessagingWorkspace({
       )}
 
       {/* Responsive 1 / 2 / 3 Pane Messaging Shell */}
-      <div className="grid min-h-[620px] grid-cols-1 overflow-hidden rounded-2xl border border-[#DCE3ED] bg-white md:grid-cols-12 dark:border-[#233552] dark:bg-[#15233A]">
+      <div className="grid min-h-[420px] sm:min-h-[560px] lg:min-h-[620px] grid-cols-1 overflow-hidden rounded-2xl border border-[#DCE3ED] bg-white md:grid-cols-12 dark:border-[#233552] dark:bg-[#15233A]">
         {/* LEFT PANE: Conversations List (Hidden on mobile when a conversation is open) */}
         <aside
           className={`flex flex-col border-r border-[#DCE3ED] dark:border-[#233552] md:col-span-4 xl:col-span-3 ${

@@ -3,8 +3,8 @@ import {
   Activity,
   ArrowRight,
   Atom,
+  Bell,
   BookOpen,
-  BrainCircuit,
   ClipboardList,
   Database,
   ExternalLink,
@@ -12,9 +12,16 @@ import {
   Files,
   FlaskConical,
   GraduationCap,
+  LayoutGrid,
   Microscope,
+  Moon,
   Pill,
   RefreshCw,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Sun,
+  User,
 } from 'lucide-react';
 import type {
   DatabaseHealthItem,
@@ -26,7 +33,6 @@ import type {
   WorkingMode,
 } from '../types/apotheca.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
-import { MolecularALogo } from './MolecularALogo.tsx';
 import {
   ApothecaButton,
   EmptyState,
@@ -42,10 +48,12 @@ export type DashboardNavigationTarget =
   | 'structure'
   | 'clinical'
   | 'trials'
+  | 'evidence'
   | 'humanizer'
   | 'reports'
   | 'academic'
-  | 'monitoring';
+  | 'monitoring'
+  | 'settings';
 
 interface DashboardViewProps {
   user: UserProfile | null;
@@ -53,11 +61,159 @@ interface DashboardViewProps {
   projects: ResearchProject[];
   reports: GeneratedReport[];
   alerts: MonitorAlert[];
+  darkMode?: boolean;
+  unreadNotificationsCount?: number;
   onSelectProject: (project: ResearchProject) => void;
   onStartNewResearch: (initialQuery?: string) => void;
   onLaunchAssistant: (initialPrompt?: string) => void;
   onSwitchMode: (mode: WorkingMode) => void;
   onNavigateTarget: (target: DashboardNavigationTarget) => void;
+  onOpenAccount?: () => void;
+  onToggleDarkMode?: () => void;
+  onOpenNotifications?: () => void;
+  onOpenAllModules?: () => void;
+}
+
+const QUICK_SAMPLE_TOPICS = [
+  'Semaglutide mechanism and CV outcomes',
+  'Apixaban vs Warfarin AFib',
+  'Osimertinib resistance & SAR',
+  "Alzheimer's disease amyloid targets",
+];
+
+function FourPointSparkIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z" />
+    </svg>
+  );
+}
+
+function HeroDnaMolecularVisual() {
+  return (
+    <svg
+      viewBox="0 0 420 220"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-y-0 right-0 h-full w-[62%] max-w-[340px] select-none opacity-90 sm:w-[54%] sm:max-w-[400px]"
+    >
+      <defs>
+        <radialGradient id="heroGlowBlue" cx="68%" cy="48%" r="54%">
+          <stop offset="0%" stopColor="#39C6E8" stopOpacity="0.34" />
+          <stop offset="55%" stopColor="#247BFA" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#0A162B" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="helixStrandA" x1="210" y1="15" x2="395" y2="210" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#39C6E8" stopOpacity="0.95" />
+          <stop offset="55%" stopColor="#247BFA" stopOpacity="0.9" />
+          <stop offset="100%" stopColor="#39C6E8" stopOpacity="0.7" />
+        </linearGradient>
+        <linearGradient id="helixStrandB" x1="235" y1="210" x2="405" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#247BFA" stopOpacity="0.7" />
+          <stop offset="50%" stopColor="#60A5FA" stopOpacity="0.95" />
+          <stop offset="100%" stopColor="#39C6E8" stopOpacity="0.85" />
+        </linearGradient>
+      </defs>
+
+      <rect x="0" y="0" width="420" height="220" fill="url(#heroGlowBlue)" />
+
+      {/* Hexagonal Molecular Ring Lattice */}
+      <g stroke="#39C6E8" strokeOpacity="0.45" strokeWidth="1.5">
+        <polygon points="154,68 184,51 214,68 214,102 184,119 154,102" />
+        <polygon points="124,119 154,102 184,119 184,153 154,170 124,153" strokeOpacity="0.32" />
+        <polygon points="184,119 214,102 244,119 244,153 214,170 184,153" strokeOpacity="0.38" />
+        <line x1="154" y1="68" x2="128" y2="48" strokeOpacity="0.28" />
+        <line x1="214" y1="68" x2="246" y2="54" strokeOpacity="0.4" />
+        <line x1="214" y1="102" x2="256" y2="108" strokeOpacity="0.42" />
+      </g>
+
+      {/* Molecular Nodes */}
+      {[
+        [154, 68, 3.8],
+        [184, 51, 4.4],
+        [214, 68, 4.2],
+        [214, 102, 4.8],
+        [184, 119, 5],
+        [154, 102, 3.8],
+        [124, 119, 3],
+        [184, 153, 3.4],
+        [244, 119, 3.6],
+        [246, 54, 3.4],
+      ].map(([cx, cy, r], idx) => (
+        <g key={idx}>
+          <circle cx={cx} cy={cy} r={Number(r) * 2.1} fill="#39C6E8" fillOpacity="0.16" />
+          <circle cx={cx} cy={cy} r={r} fill="#7DD3FC" fillOpacity="0.88" />
+        </g>
+      ))}
+
+      {/* Double-Helix DNA Structure */}
+      <g>
+        {/* Base-pair rungs */}
+        {[
+          [270, 26, 338, 44],
+          [282, 48, 344, 62],
+          [294, 72, 336, 82],
+          [296, 98, 326, 104],
+          [282, 126, 344, 138],
+          [272, 152, 346, 166],
+          [276, 178, 334, 192],
+        ].map(([x1, y1, x2, y2], idx) => (
+          <line
+            key={idx}
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke="#7DD3FC"
+            strokeOpacity={0.55 - idx * 0.03}
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        ))}
+
+        {/* Primary Ribbon Strands */}
+        <path
+          d="M262 10 C318 44, 356 76, 324 114 C290 152, 262 178, 308 214"
+          stroke="url(#helixStrandA)"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+        />
+        <path
+          d="M348 12 C300 48, 272 82, 314 118 C358 156, 360 184, 318 214"
+          stroke="url(#helixStrandB)"
+          strokeWidth="5.5"
+          strokeLinecap="round"
+        />
+
+        {/* Luminous Helix Nodes */}
+        {[
+          [268, 24],
+          [340, 46],
+          [332, 86],
+          [292, 92],
+          [320, 116],
+          [284, 146],
+          [346, 162],
+          [294, 196],
+        ].map(([cx, cy], idx) => (
+          <g key={idx}>
+            <circle cx={cx} cy={cy} r="7" fill="#39C6E8" fillOpacity="0.22" />
+            <circle cx={cx} cy={cy} r="2.8" fill="#E0F2FE" />
+          </g>
+        ))}
+      </g>
+    </svg>
+  );
 }
 
 export function DashboardView({
@@ -66,15 +222,22 @@ export function DashboardView({
   projects,
   reports,
   alerts,
+  darkMode = false,
+  unreadNotificationsCount = 0,
   onSelectProject,
   onStartNewResearch,
   onLaunchAssistant,
   onNavigateTarget,
+  onOpenAccount,
+  onToggleDarkMode,
+  onOpenNotifications,
+  onOpenAllModules,
 }: DashboardViewProps) {
   const [databases, setDatabases] = useState<DatabaseHealthItem[]>([]);
   const [probingDb, setProbingDb] = useState(false);
   const [recentPublications, setRecentPublications] = useState<PubMedStudy[]>([]);
   const [quickPrompt, setQuickPrompt] = useState('');
+  const [searchOptionsOpen, setSearchOptionsOpen] = useState(false);
 
   const loadDatabaseHealth = useCallback(
     async (force = false) => {
@@ -133,156 +296,235 @@ export function DashboardView({
     project: p,
   }));
 
+  const researchModules: Array<{
+    target: DashboardNavigationTarget;
+    label: string;
+    desc: string;
+    icon: typeof Pill;
+  }> = [
+    {
+      target: 'research',
+      label: 'Drug Research',
+      desc: 'Monographs, FDA labels & evidence matrix',
+      icon: Pill,
+    },
+    {
+      target: 'disease',
+      label: 'Disease Research',
+      desc: '17-category pathology & molecular targets',
+      icon: Microscope,
+    },
+    {
+      target: 'discovery',
+      label: 'Drug Discovery',
+      desc: 'ADMET, repurposing & hypotheses',
+      icon: FlaskConical,
+    },
+    {
+      target: 'structure',
+      label: 'Molecular Analysis',
+      desc: '3D conformers, SAR & knowledge graphs',
+      icon: Atom,
+    },
+    {
+      target: 'trials',
+      label: 'Clinical Trials',
+      desc: 'Trials v2, PK/PD lab & toxicology',
+      icon: ClipboardList,
+    },
+    {
+      target: 'humanizer',
+      label: 'Humanizer AI',
+      desc: 'Academic prose & invariant validation',
+      icon: FilePenLine,
+    },
+    {
+      target: 'reports',
+      label: 'Reports Studio',
+      desc: 'PDF, DOCX, Excel & share links',
+      icon: Files,
+    },
+    {
+      target: 'academic',
+      label: 'Academic Mode',
+      desc: 'Lecture notes, MCQs & flashcards',
+      icon: GraduationCap,
+    },
+  ];
+
   return (
-    <div className="space-y-6 animate-apotheca-enter">
-      {/* Executive Welcome + Apotheca Intelligence Brand Lockup */}
-      <ResearchCard>
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-col gap-3">
-            <MolecularALogo
-              size={48}
-              variant="horizontal"
-              presentation="auto"
-              showTagline
-            />
-            <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight text-[#101B2D] sm:text-3xl dark:text-[#F5F7FA]">
-                {user
-                  ? `Welcome back, ${user.displayName}`
-                  : 'Scientific Intelligence Command Center'}
-              </h1>
-              <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-[#4B5B73] dark:text-[#AAB5C4]">
-                Unified biomedical intelligence across PubMed, Europe PMC, Crossref, PubChem 3D, Open Targets, ChEMBL, UniProtKB, RCSB PDB, ClinicalTrials.gov v2, OpenFDA, and DailyMed.
+    <div className="space-y-4 sm:space-y-5 animate-apotheca-enter">
+      {/* 1. Deep Navy Scientific Hero Banner */}
+      <section className="relative overflow-hidden rounded-[20px] border border-[#1E3B6B]/60 bg-gradient-to-br from-[#0A162B] via-[#0F2447] to-[#0D3575] px-5 py-6 text-white shadow-[0_12px_30px_rgba(16,27,45,0.16)] sm:rounded-3xl sm:px-7 sm:py-7">
+        <HeroDnaMolecularVisual />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0A162B] via-[#0D1E3A]/85 to-transparent"
+        />
+
+        <div className="relative z-10 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-md lg:max-w-xl">
+            <h1 className="font-display text-[23px] leading-[1.15] font-bold tracking-tight text-white sm:text-3xl lg:text-[34px]">
+              Intelligence Across
+              <br />
+              Every Science.
+            </h1>
+            <p className="mt-2.5 text-xs font-medium tracking-wide text-[#CBD8EC] sm:text-sm">
+              Research • Discover • Innovate
+            </p>
+            <div className="mt-3.5 h-1 w-10 rounded-full bg-[#247BFA]" />
+            {user && (
+              <p className="mt-3 hidden text-xs text-[#AAB5C4] lg:block">
+                Signed in as <span className="font-semibold text-white">{user.displayName}</span>
               </p>
-            </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="hidden shrink-0 items-center gap-2.5 lg:flex">
             <ApothecaButton
               type="button"
               variant="secondary"
-              onClick={() => onLaunchAssistant()}
+              onClick={() => onLaunchAssistant(quickPrompt.trim() || undefined)}
+              className="border-white/20 bg-white/10 text-white hover:border-[#39C6E8] hover:bg-white/15 dark:border-white/20 dark:bg-white/10"
             >
-              <BrainCircuit className="h-4 w-4 text-[#247BFA]" />
+              <FourPointSparkIcon className="h-4 w-4 text-[#39C6E8]" />
               <span>AI Assistant</span>
             </ApothecaButton>
-            <ApothecaButton type="button" onClick={() => onStartNewResearch()}>
+            <ApothecaButton
+              type="button"
+              onClick={() => onStartNewResearch(quickPrompt.trim() || undefined)}
+              className="shadow-[0_4px_16px_rgba(36,123,250,0.4)]"
+            >
               <span>New Multi-DB Research</span>
               <ArrowRight className="h-4 w-4" />
             </ApothecaButton>
           </div>
         </div>
+      </section>
 
-        {/* Direct Prompt Entry Bar */}
+      {/* 2. Rounded Search Input Bar */}
+      <div className="space-y-2.5">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!quickPrompt.trim()) return;
-            onStartNewResearch(quickPrompt.trim());
+            onStartNewResearch(quickPrompt.trim() || undefined);
           }}
-          className="mt-5 flex flex-col gap-2.5 border-t border-[#DCE3ED] pt-5 sm:flex-row dark:border-[#233552]"
+          className="flex items-center gap-2 rounded-2xl border border-[#DCE5F2] bg-white px-3.5 py-1.5 shadow-[0_4px_16px_rgba(16,27,45,0.04)] transition-colors focus-within:border-[#247BFA] dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none"
         >
+          <Search className="h-5 w-5 shrink-0 text-[#101B2D] dark:text-[#AAB5C4]" />
           <input
             type="text"
             value={quickPrompt}
             onChange={(e) => setQuickPrompt(e.target.value)}
-            placeholder="Ask AI Assistant or enter a compound / disease to generate a peer-reviewed dossier..."
-            className="h-11 flex-1 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-4 text-xs text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#15233A]"
+            aria-label="Search for research, drugs, or diseases"
+            placeholder="Search for research, drugs, diseases..."
+            className="h-10 min-w-0 flex-1 bg-transparent text-sm text-[#101B2D] placeholder:text-[#6C7D96] focus:outline-none dark:text-[#F5F7FA] dark:placeholder:text-[#AAB5C4]"
           />
-          <div className="flex shrink-0 items-center gap-2">
-            <ApothecaButton
-              type="button"
-              variant="secondary"
-              onClick={() => onLaunchAssistant(quickPrompt.trim() || undefined)}
-              className="h-11"
-            >
-              <BrainCircuit className="h-3.5 w-3.5 text-[#247BFA]" />
-              <span>Ask AI</span>
-            </ApothecaButton>
-            <ApothecaButton type="submit" className="h-11 bg-[#101B2D] hover:bg-[#1B2C47] dark:bg-[#247BFA] dark:hover:bg-[#1A68DE]">
-              <FlaskConical className="h-3.5 w-3.5" />
-              <span>Full Research</span>
-            </ApothecaButton>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSearchOptionsOpen((v) => !v)}
+            aria-expanded={searchOptionsOpen}
+            aria-label="Toggle quick research topics and multi-database options"
+            title="Quick research filters & Multi-DB options"
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+              searchOptionsOpen
+                ? 'bg-[#247BFA]/10 text-[#247BFA]'
+                : 'text-[#101B2D] hover:bg-[#F4F7FC] dark:text-[#F5F7FA] dark:hover:bg-[#101B2D]'
+            }`}
+          >
+            <SlidersHorizontal className="h-5 w-5" />
+          </button>
         </form>
 
-        {/* Quick-Access Research Modules */}
-        <div className="mt-5 grid grid-cols-2 gap-2.5 border-t border-[#DCE3ED] pt-5 sm:grid-cols-3 lg:grid-cols-4 dark:border-[#233552]">
-          {[
-            {
-              target: 'research' as DashboardNavigationTarget,
-              label: 'Drug Research',
-              desc: 'Monographs, FDA labels & evidence matrix',
-              icon: Pill,
-            },
-            {
-              target: 'disease' as DashboardNavigationTarget,
-              label: 'Disease Research',
-              desc: '17-category pathology & molecular targets',
-              icon: Microscope,
-            },
-            {
-              target: 'discovery' as DashboardNavigationTarget,
-              label: 'Drug Discovery',
-              desc: 'ADMET, repurposing & hypotheses',
-              icon: FlaskConical,
-            },
-            {
-              target: 'structure' as DashboardNavigationTarget,
-              label: 'Molecular Analysis',
-              desc: '3D conformers, SAR & knowledge graphs',
-              icon: Atom,
-            },
-            {
-              target: 'trials' as DashboardNavigationTarget,
-              label: 'Clinical Trials',
-              desc: 'Trials v2, PK/PD lab & toxicology',
-              icon: ClipboardList,
-            },
-            {
-              target: 'humanizer' as DashboardNavigationTarget,
-              label: 'Humanizer AI',
-              desc: 'Academic prose & invariant validation',
-              icon: FilePenLine,
-            },
-            {
-              target: 'reports' as DashboardNavigationTarget,
-              label: 'Reports Studio',
-              desc: 'PDF, DOCX, Excel & share links',
-              icon: Files,
-            },
-            {
-              target: 'academic' as DashboardNavigationTarget,
-              label: 'Academic Mode',
-              desc: 'Lecture notes, MCQs & flashcards',
-              icon: GraduationCap,
-            },
-          ].map((mod) => {
-            const Icon = mod.icon;
-            return (
-              <button
-                key={mod.target}
+        {searchOptionsOpen && (
+          <div className="rounded-2xl border border-[#DCE5F2] bg-white p-3.5 shadow-[0_4px_14px_rgba(16,27,45,0.04)] dark:border-[#233552] dark:bg-[#15233A]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
+                Quick Multi-Database Starters
+              </span>
+              <ApothecaButton
                 type="button"
-                onClick={() => onNavigateTarget(mod.target)}
-                className="flex min-h-[72px] items-start gap-3 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] p-3.5 text-left transition-colors hover:border-[#247BFA] hover:bg-white dark:border-[#233552] dark:bg-[#101B2D] dark:hover:border-[#247BFA] dark:hover:bg-[#1B2C47]/40"
+                size="sm"
+                onClick={() => onStartNewResearch(quickPrompt.trim() || undefined)}
               >
-                <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#247BFA]" />
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
-                    {mod.label}
-                  </div>
-                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#4B5B73] dark:text-[#AAB5C4]">
-                    {mod.desc}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </ResearchCard>
+                <span>New Multi-DB Research</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </ApothecaButton>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {QUICK_SAMPLE_TOPICS.map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => {
+                    setQuickPrompt(sample);
+                    onStartNewResearch(sample);
+                  }}
+                  className="rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-left text-xs font-medium text-[#101B2D] transition-colors hover:border-[#247BFA] hover:text-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
-      {/* Precision KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {/* 3. Ask AI Assistant & Full Research Action Card */}
+      <section className="rounded-2xl border border-[#DCE5F2] bg-[#ECF2FC] p-3.5 shadow-[0_3px_12px_rgba(36,123,250,0.05)] sm:p-4 dark:border-[#233552] dark:bg-[#15233A]">
+        <div className="flex items-center gap-2 text-xs font-medium text-[#334663] sm:text-sm dark:text-[#CBD5E1]">
+          <FourPointSparkIcon className="h-4 w-4 shrink-0 text-[#247BFA]" />
+          <span>Ask AI Assistant or enter a compound / disease to go</span>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => onLaunchAssistant(quickPrompt.trim() || undefined)}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-[#DCE5F2] bg-white px-5 py-2.5 text-sm font-semibold text-[#101B2D] shadow-[0_2px_8px_rgba(16,27,45,0.05)] transition-colors hover:border-[#247BFA] sm:flex-initial sm:min-w-[144px] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+          >
+            <FourPointSparkIcon className="h-4 w-4 shrink-0 text-[#247BFA]" />
+            <span>Ask AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onStartNewResearch(quickPrompt.trim() || undefined)}
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-[#247BFA] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_4px_14px_rgba(36,123,250,0.3)] transition-colors hover:bg-[#1A68DE] sm:flex-initial sm:min-w-[168px]"
+          >
+            <FlaskConical className="h-4 w-4 shrink-0 text-white" />
+            <span>Full Research</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 4. Quick-Access 8 Research Module Cards (2x4 on mobile, 4x2 on desktop) */}
+      <section aria-label="Research Modules" className="grid grid-cols-2 gap-3 sm:gap-3.5 lg:grid-cols-4">
+        {researchModules.map((mod) => {
+          const Icon = mod.icon;
+          return (
+            <button
+              key={mod.target}
+              type="button"
+              onClick={() => onNavigateTarget(mod.target)}
+              className="flex min-h-[86px] items-start gap-2.5 rounded-2xl border border-[#E2E9F4] bg-white p-3.5 text-left shadow-[0_4px_16px_rgba(16,27,45,0.04)] transition-all hover:border-[#247BFA] hover:shadow-[0_6px_20px_rgba(36,123,250,0.09)] sm:gap-3 sm:p-4 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none dark:hover:border-[#247BFA] dark:hover:bg-[#1B2C47]/40"
+            >
+              <Icon className="mt-0.5 h-5 w-5 shrink-0 stroke-[1.85] text-[#247BFA]" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] leading-snug font-bold text-[#101B2D] sm:text-sm dark:text-[#F5F7FA]">
+                  {mod.label}
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#4B5B73] sm:text-xs dark:text-[#AAB5C4]">
+                  {mod.desc}
+                </p>
+              </div>
+            </button>
+          );
+        })}
+      </section>
+
+      {/* 5. Precision KPI Strip */}
+      <section aria-label="Workspace Metrics" className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-3.5">
         <ScientificInfoCard label="Research Projects" value={projects.length} unit="dossiers" />
         <ScientificInfoCard label="Published Reports" value={reports.length} unit="editions" />
         <ScientificInfoCard
@@ -297,19 +539,96 @@ export function DashboardView({
           unit="citations"
           tone="verified"
         />
-      </div>
+      </section>
 
-      {/* Scientific Discovery Highlights */}
+      {/* 6. Mobile Workspace Quick Controls (keeps Account, Dark Mode, Alerts, All Modules 1-tap reachable without cluttering mobile header) */}
+      <section className="rounded-2xl border border-[#E2E9F4] bg-white p-3.5 shadow-[0_4px_16px_rgba(16,27,45,0.04)] lg:hidden dark:border-[#233552] dark:bg-[#15233A]">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenAccount && (
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+            >
+              <User className="h-3.5 w-3.5 text-[#247BFA]" />
+              <span className="max-w-[120px] truncate">{user ? user.displayName : 'Account'}</span>
+            </button>
+          )}
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#39C6E8] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+            >
+              <Bell className="h-3.5 w-3.5 text-[#39C6E8]" />
+              <span>
+                {unreadNotificationsCount > 0 ? `${unreadNotificationsCount} Alerts` : 'Alerts'}
+              </span>
+            </button>
+          )}
+          {onToggleDarkMode && (
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+            >
+              {darkMode ? (
+                <Sun className="h-3.5 w-3.5 text-[#F5C84C]" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-[#101B2D]" />
+              )}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigateTarget('evidence')}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[#247BFA]" />
+            <span>Evidence Matrix</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateTarget('settings')}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#DCE5F2] bg-[#F4F7FC] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+          >
+            <Settings2 className="h-3.5 w-3.5 text-[#4B5B73] dark:text-[#AAB5C4]" />
+            <span>Settings</span>
+          </button>
+          {onOpenAllModules && (
+            <button
+              type="button"
+              onClick={onOpenAllModules}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#247BFA]/10 px-3 py-1.5 text-xs font-semibold text-[#247BFA]"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>All Modules</span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* 7. Scientific Discovery Highlights */}
       <ResearchCard
         title="Discovery Highlights"
         action={
-          <button
-            type="button"
-            onClick={() => onNavigateTarget('discovery')}
-            className="text-xs font-semibold text-[#247BFA] hover:underline"
-          >
-            Open Discovery Center
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onStartNewResearch()}
+              className="text-xs font-semibold text-[#101B2D] hover:text-[#247BFA] dark:text-[#F5F7FA]"
+            >
+              New Multi-DB Research
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTarget('discovery')}
+              className="text-xs font-semibold text-[#247BFA] hover:underline"
+            >
+              Open Discovery Center
+            </button>
+          </div>
         }
       >
         {discoveryHighlights.length === 0 ? (
@@ -352,9 +671,9 @@ export function DashboardView({
         )}
       </ResearchCard>
 
-      {/* Recent Projects + Live Scientific Database Status */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-[#DCE3ED] bg-white p-5 lg:col-span-7 dark:border-[#233552] dark:bg-[#15233A]">
+      {/* 8. Recent Projects + Live Scientific Database Status */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[#E2E9F4] bg-white p-5 shadow-[0_4px_18px_rgba(16,27,45,0.04)] lg:col-span-7 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none">
           <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-[#247BFA]" />
@@ -397,7 +716,7 @@ export function DashboardView({
         </div>
 
         {/* Live Database Status */}
-        <div className="rounded-2xl border border-[#DCE3ED] bg-white p-5 lg:col-span-5 dark:border-[#233552] dark:bg-[#15233A]">
+        <div className="rounded-2xl border border-[#E2E9F4] bg-white p-5 shadow-[0_4px_18px_rgba(16,27,45,0.04)] lg:col-span-5 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none">
           <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
             <div className="flex items-center gap-2">
               <Database className="h-4 w-4 text-[#20B78A]" />
@@ -456,9 +775,9 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Saved Reports & Recent Publications */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-[#DCE3ED] bg-white p-5 lg:col-span-6 dark:border-[#233552] dark:bg-[#15233A]">
+      {/* 9. Saved Reports & Recent Publications */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[#E2E9F4] bg-white p-5 shadow-[0_4px_18px_rgba(16,27,45,0.04)] lg:col-span-6 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none">
           <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
             <div className="flex items-center gap-2">
               <Files className="h-4 w-4 text-[#247BFA]" />
@@ -502,7 +821,7 @@ export function DashboardView({
           )}
         </div>
 
-        <div className="rounded-2xl border border-[#DCE3ED] bg-white p-5 lg:col-span-6 dark:border-[#233552] dark:bg-[#15233A]">
+        <div className="rounded-2xl border border-[#E2E9F4] bg-white p-5 shadow-[0_4px_18px_rgba(16,27,45,0.04)] lg:col-span-6 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none">
           <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4 text-[#20B78A]" />

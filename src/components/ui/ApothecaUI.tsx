@@ -58,7 +58,7 @@ export function ResearchCard({
 }: ResearchCardProps) {
   return (
     <section
-      className={`rounded-2xl border border-[#DCE3ED] bg-white p-5 sm:p-6 dark:border-[#233552] dark:bg-[#15233A] ${className}`}
+      className={`rounded-2xl border border-[#E2E9F4] bg-white p-5 shadow-[0_4px_18px_rgba(16,27,45,0.04)] sm:p-6 dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none ${className}`}
     >
       {(title || action) && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
@@ -105,13 +105,17 @@ export function ScientificInfoCard({
           : 'text-[#4B5B73] dark:text-[#AAB5C4]';
 
   return (
-    <div className="rounded-2xl border border-[#DCE3ED] bg-white p-4 dark:border-[#233552] dark:bg-[#15233A]">
-      <div className="text-[11px] font-medium text-[#4B5B73] dark:text-[#AAB5C4]">{label}</div>
-      <div className="mt-1 flex items-baseline">
+    <div className="rounded-2xl border border-[#E2E9F4] bg-white p-4 shadow-[0_4px_16px_rgba(16,27,45,0.04)] dark:border-[#233552] dark:bg-[#15233A] dark:shadow-none">
+      <div className="text-xs font-semibold text-[#101B2D] dark:text-[#F5F7FA]">{label}</div>
+      <div className="mt-1.5 flex items-baseline">
         <span className="font-mono text-2xl font-bold tabular-nums text-[#101B2D] dark:text-[#F5F7FA]">
           {value}
         </span>
-        {unit && <span className="ml-1.5 font-mono text-[11px] text-[#6C7D96]">{unit}</span>}
+        {unit && (
+          <span className="ml-2 text-xs font-medium text-[#4B5B73] dark:text-[#AAB5C4]">
+            {unit}
+          </span>
+        )}
       </div>
       {delta && <div className={`mt-1 font-mono text-[11px] font-medium ${deltaClass}`}>{delta}</div>}
     </div>

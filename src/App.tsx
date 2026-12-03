@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Atom,
+  BarChart2,
   Bell,
   BookOpen,
   BrainCircuit,
@@ -11,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Compass,
   ExternalLink,
   FilePenLine,
   Files,
@@ -19,8 +21,10 @@ import {
   GitFork,
   GraduationCap,
   LayoutDashboard,
+  LayoutGrid,
   Menu,
   MessageSquare,
+  MessageSquareText,
   Microscope,
   Moon,
   Pill,
@@ -1185,7 +1189,7 @@ export default function App() {
     : -1;
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] pb-20 text-[#101B2D] lg:pb-0 dark:bg-[#101B2D] dark:text-[#F5F7FA]">
+    <div className="min-h-screen bg-gradient-to-b from-[#F4F7FC] via-[#F7FAFF] to-[#EDF3FC] pb-mobile-dock text-[#101B2D] dark:from-[#101B2D] dark:via-[#101B2D] dark:to-[#0D1625] dark:text-[#F5F7FA]">
       {!splashDismissed && (
         <SplashScreen
           ready={appReady}
@@ -1195,20 +1199,20 @@ export default function App() {
         />
       )}
 
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="no-print sticky top-0 z-40 border-b border-[#DCE3ED] bg-white/95 backdrop-blur-md pt-safe dark:border-[#233552] dark:bg-[#15233A]/95">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
-          {/* Zone 1: Single-Element Brand Wordmark */}
+      {/* Branded Responsive Header (Mockup Concept on Mobile + 3-Zone Contract on Desktop) */}
+      <header className="no-print sticky top-0 z-40 border-b border-[#DCE5F2] bg-white/95 backdrop-blur-md pt-safe dark:border-[#233552] dark:bg-[#15233A]/95">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-6 lg:gap-8">
+          {/* Zone 1: Brand Emblem + Wordmark */}
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               navigate({ tab: 'dashboard', mobileNavOpen: false });
             }}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 font-display text-base font-bold tracking-tight text-[#101B2D] dark:text-[#F5F7FA]"
+            className="flex min-w-0 items-center gap-2 sm:gap-2.5 font-display text-[15px] font-bold tracking-tight text-[#101B2D] sm:text-base dark:text-[#F5F7FA]"
           >
-            <MolecularALogo size={28} variant="app-icon" presentation="dark" />
-            <span>Apotheca Intelligence</span>
+            <MolecularALogo size={30} variant="app-icon" presentation="dark" />
+            <span className="truncate">Apotheca Intelligence</span>
           </a>
 
           {/* Zone 2: Concise Single-Line Navigation Links (Desktop) */}
@@ -1229,8 +1233,34 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: 1 Primary CTA */}
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Zone 3: Connect Messaging Shortcut + Primary CTA */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setConnectSubTab('messages');
+                navigate({ tab: 'connect', mobileNavOpen: false });
+              }}
+              aria-label={
+                unreadConnectMessagesCount > 0
+                  ? `Open Apotheca Connect (${unreadConnectMessagesCount} unread messages)`
+                  : 'Open Apotheca Connect'
+              }
+              title="Open Apotheca Connect"
+              className={`relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                activeTab === 'connect' && connectSubTab === 'messages'
+                  ? 'bg-[#247BFA]/10 text-[#247BFA]'
+                  : 'text-[#101B2D] hover:bg-[#F4F7FC] dark:text-[#F5F7FA] dark:hover:bg-[#101B2D]'
+              }`}
+            >
+              <MessageSquareText className="h-[21px] w-[21px] stroke-[1.85]" />
+              {unreadConnectMessagesCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#EF4444] px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-white shadow-sm">
+                  {unreadConnectMessagesCount > 99 ? '99+' : unreadConnectMessagesCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1238,7 +1268,7 @@ export default function App() {
                 setStandaloneComparison(null);
                 navigate({ tab: 'research', mode: 'research', project: null, mobileNavOpen: false });
               }}
-              className="whitespace-nowrap shrink-0 rounded-xl bg-[#247BFA] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1A68DE]"
+              className="inline-flex min-h-[38px] shrink-0 items-center justify-center whitespace-nowrap rounded-full bg-[#247BFA] px-3.5 py-2 text-xs font-semibold text-white shadow-[0_2px_10px_rgba(36,123,250,0.28)] transition-colors hover:bg-[#1A68DE] sm:px-4"
             >
               New Research
             </button>
@@ -1246,9 +1276,13 @@ export default function App() {
         </div>
       </header>
 
-      {/* Secondary Workspace Context Ribbon */}
-      <div className="no-print border-b border-[#DCE3ED] bg-[#EEF2F7]/80 dark:border-[#233552] dark:bg-[#0D1625]">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
+      {/* Secondary Workspace Context Ribbon (Always on Desktop; shown on Mobile when inside views or history > 0) */}
+      <div
+        className={`no-print border-b border-[#DCE3ED] bg-[#EEF2F7]/85 dark:border-[#233552] dark:bg-[#0D1625] ${
+          activeTab === 'dashboard' && historyDepth === 0 ? 'hidden lg:block' : 'block'
+        }`}
+      >
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1258,10 +1292,19 @@ export default function App() {
               }
               aria-label="Go back"
               title="Go back to previous view without leaving Apotheca Intelligence"
-              className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DCE3ED] bg-white px-2.5 py-1 font-medium text-[#101B2D] hover:border-[#247BFA] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]"
+              className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DCE3ED] bg-white px-2.5 py-1 font-medium text-[#101B2D] hover:border-[#247BFA] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Back</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate({ mobileNavOpen: !mobileNavOpen })}
+              className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DCE3ED] bg-white px-2.5 py-1 font-medium text-[#101B2D] hover:border-[#247BFA] lg:hidden dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]"
+            >
+              <Menu className="h-3.5 w-3.5 text-[#247BFA]" />
+              <span>Modules</span>
             </button>
 
             <button
@@ -1558,7 +1601,7 @@ export default function App() {
         </aside>
 
         {/* Primary Intelligence Stage */}
-        <main className="min-w-0 flex-1 p-4 sm:p-6">
+        <main className="min-w-0 flex-1 p-3.5 sm:p-6">
           {activeTab === 'dashboard' && (
             <DashboardView
               user={currentUser}
@@ -1566,6 +1609,8 @@ export default function App() {
               projects={projects}
               reports={reports}
               alerts={alerts}
+              darkMode={darkMode}
+              unreadNotificationsCount={totalUnreadBellCount}
               onSelectProject={handleSelectProject}
               onStartNewResearch={(initialQ) => {
                 setStandaloneStructure(null);
@@ -1582,6 +1627,13 @@ export default function App() {
               }}
               onSwitchMode={switchWorkingMode}
               onNavigateTarget={handleDashboardNavigate}
+              onOpenAccount={() => setAuthModalOpen(true)}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
+              onOpenNotifications={() => {
+                setConnectSubTab('notifications');
+                navigate({ tab: 'connect' });
+              }}
+              onOpenAllModules={() => navigate({ mobileNavOpen: true })}
             />
           )}
 
@@ -2410,22 +2462,31 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile / Android Bottom Tab Bar (Thumb Zone) */}
-      <nav
-        aria-label="Mobile Navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-40 border-t border-[#DCE3ED] bg-white/95 backdrop-blur-md pb-safe lg:hidden dark:border-[#233552] dark:bg-[#15233A]/95"
-      >
-        <div className="grid h-[58px] grid-cols-5 items-center">
+      {/* Mobile / Android Bottom Dock: 4-Tab Navigation + Dedicated Reserved Netlify Badge Area */}
+      <div className="no-print fixed bottom-0 left-0 right-0 z-40 border-t border-[#DCE5F2] bg-white/95 backdrop-blur-md lg:hidden dark:border-[#233552] dark:bg-[#15233A]/95">
+        <nav aria-label="Mobile Navigation" className="mobile-bottom-nav-row grid grid-cols-4 items-stretch">
           {(
             [
-              { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-              { id: 'research', label: 'Research', icon: Pill },
-              { id: 'connect', label: 'Connect', icon: MessageSquare },
-              { id: 'discovery', label: 'Discovery', icon: FlaskConical },
-            ] as Array<{ id: WorkspaceTab; label: string; icon: typeof LayoutDashboard }>
+              { id: 'dashboard', label: 'Home', icon: LayoutGrid },
+              { id: 'research', label: 'Research', icon: Compass },
+              { id: 'connect', label: 'Connect', icon: MessageSquareText },
+              { id: 'reports', label: 'Reports', icon: BarChart2 },
+            ] as Array<{ id: WorkspaceTab; label: string; icon: typeof LayoutGrid }>
           ).map((tab) => {
             const Icon = tab.icon;
-            const active = activeTab === tab.id;
+            const active =
+              activeTab === tab.id ||
+              (tab.id === 'research' &&
+                [
+                  'disease',
+                  'discovery',
+                  'structure',
+                  'trials',
+                  'clinical',
+                  'evidence',
+                  'humanizer',
+                  'academic',
+                ].includes(activeTab));
             const connectBadge =
               tab.id === 'connect'
                 ? unreadConnectMessagesCount + unreadConnectNotificationsCount
@@ -2435,33 +2496,42 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => navigate({ tab: tab.id, mobileNavOpen: false })}
-                className={`relative flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
-                  active ? 'text-[#247BFA]' : 'text-[#4B5B73] dark:text-[#AAB5C4]'
+                className={`relative flex min-h-[44px] flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
+                  active ? 'text-[#247BFA]' : 'text-[#3E4C63] dark:text-[#AAB5C4]'
                 }`}
               >
-                <Icon className="h-5 w-5" />
-                <span>{tab.label}</span>
-                {connectBadge > 0 && (
-                  <span className="absolute right-3 top-1 rounded-full bg-[#39C6E8] px-1 font-mono text-[9px] font-bold text-[#101B2D]">
-                    {connectBadge}
-                  </span>
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="h-[22px] w-[22px] stroke-[1.85]" />
+                  {connectBadge > 0 && (
+                    <span
+                      className={`absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold leading-none tabular-nums ${
+                        unreadConnectMessagesCount > 0
+                          ? 'bg-[#EF4444] text-white'
+                          : 'bg-[#39C6E8] text-[#101B2D]'
+                      }`}
+                    >
+                      {connectBadge > 99 ? '99+' : connectBadge}
+                    </span>
+                  )}
+                </span>
+                <span className="leading-none">{tab.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0 h-[2.5px] w-14 rounded-t-full bg-[#247BFA]"
+                  />
                 )}
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => navigate({ mobileNavOpen: !mobileNavOpen })}
-            aria-label="All Modules"
-            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors ${
-              mobileNavOpen ? 'text-[#247BFA]' : 'text-[#4B5B73] dark:text-[#AAB5C4]'
-            }`}
-          >
-            {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            <span>More</span>
-          </button>
-        </div>
-      </nav>
+        </nav>
+
+        {/* Dedicated Reserved Area Beneath Bottom Navigation for Netlify Badge & Android System Navigation */}
+        <div
+          aria-hidden="true"
+          className="netlify-badge-reserve pointer-events-none w-full border-t border-[#EEF2F7] bg-[#F8FAFD] dark:border-[#1E2E4A] dark:bg-[#0F1B2E]"
+        />
+      </div>
 
       {/* Mobile Bottom Sheet Navigation Drawer */}
       {mobileNavOpen && (
@@ -2470,7 +2540,7 @@ export default function App() {
           onClick={() => handleGoBack()}
         >
           <div
-            className="w-full rounded-t-3xl border-t border-[#DCE3ED] bg-white p-5 pb-8 dark:border-[#233552] dark:bg-[#15233A]"
+            className="max-h-[82vh] w-full overflow-y-auto rounded-t-3xl border-t border-[#DCE3ED] bg-white p-5 pb-8 dark:border-[#233552] dark:bg-[#15233A]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-[#DCE3ED] dark:bg-[#233552]" />
@@ -2519,7 +2589,7 @@ export default function App() {
 
       {/* Non-intrusive Offline Banner */}
       {!isOnline && (
-        <div className="no-print fixed bottom-20 left-4 z-40 flex items-center gap-2 rounded-xl border border-[#F5C84C]/50 bg-[#101B2D] px-3.5 py-2 text-xs font-medium text-[#F5C84C] shadow-lg lg:bottom-4">
+        <div className="no-print fixed bottom-28 left-4 z-40 flex items-center gap-2 rounded-xl border border-[#F5C84C]/50 bg-[#101B2D] px-3.5 py-2 text-xs font-medium text-[#F5C84C] shadow-lg lg:bottom-16">
           <WifiOff className="h-3.5 w-3.5" />
           <span>Offline Mode · Cached assets active</span>
         </div>

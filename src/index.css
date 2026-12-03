@@ -18,10 +18,10 @@
     --apotheca-silver: #AAB5C4;
     --apotheca-cloud: #F5F7FA;
 
-    --surface-canvas: #F5F7FA;
+    --surface-canvas: #F4F7FC;
     --surface-card: #FFFFFF;
     --surface-muted: #EEF2F7;
-    --surface-border: #DCE3ED;
+    --surface-border: #DCE5F2;
     --text-primary: #101B2D;
     --text-secondary: #4B5B73;
     --text-muted: #6C7D96;
@@ -43,6 +43,11 @@
     background-color: var(--surface-canvas);
     color: var(--text-primary);
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -66,6 +71,38 @@
 
 .pt-safe {
   padding-top: env(safe-area-inset-top);
+}
+
+/* Dedicated clearance for bottom nav + Netlify badge reserve + Android gesture bar */
+.pb-mobile-dock {
+  padding-bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+}
+
+.netlify-badge-reserve {
+  height: calc(46px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.mobile-bottom-nav-row {
+  height: 58px;
+}
+
+@media (max-height: 500px) and (max-width: 1023px) {
+  .mobile-bottom-nav-row {
+    height: 48px;
+  }
+  .netlify-badge-reserve {
+    height: calc(38px + env(safe-area-inset-bottom, 0px));
+  }
+  .pb-mobile-dock {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (min-width: 1024px) {
+  .pb-mobile-dock {
+    padding-bottom: 4.5rem;
+  }
 }
 
 /* Smooth page settle transitions (compositor-only) */

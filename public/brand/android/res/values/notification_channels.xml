@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apotheca_connect_name">Apotheca Connect</string>
+    <string name="apotheca_connect_tagline">Stay Connected to Discovery.</string>
+
+    <!-- Channel 1: Messages (Importance HIGH) -->
+    <string name="channel_messages_id">messages</string>
+    <string name="channel_messages_name">Messages &amp; Collaboration</string>
+    <string name="channel_messages_desc">Direct messages and research group discussions in Apotheca Connect</string>
+
+    <!-- Channel 2: Research Alerts (Importance DEFAULT/HIGH) -->
+    <string name="channel_research_alerts_id">research_alerts</string>
+    <string name="channel_research_alerts_name">Research &amp; Clinical Alerts</string>
+    <string name="channel_research_alerts_desc">Monitored literature publications, ClinicalTrials.gov changes, and FDA safety updates</string>
+
+    <!-- Channel 3: AI Activity (Importance DEFAULT) -->
+    <string name="channel_ai_tasks_id">ai_tasks</string>
+    <string name="channel_ai_tasks_name">AI Research &amp; Reports</string>
+    <string name="channel_ai_tasks_desc">Completion alerts for AI research pipelines, discovery dossiers, and report exports</string>
+
+    <!-- Channel 4: System Updates (Importance LOW/DEFAULT) -->
+    <string name="channel_system_updates_id">system_updates</string>
+    <string name="channel_system_updates_name">System &amp; Connectivity Updates</string>
+    <string name="channel_system_updates_desc">Application sync, offline outbox delivery, and platform announcements</string>
+
+    <!-- Channel 5: Security Alerts (Importance HIGH - Cannot be suppressed by AI filters) -->
+    <string name="channel_security_alerts_id">security_alerts</string>
+    <string name="channel_security_alerts_name">Security &amp; Account Alerts</string>
+    <string name="channel_security_alerts_desc">Mandatory sign-in, session, and account security preference notifications</string>
+</resources>

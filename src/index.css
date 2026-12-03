@@ -1,0 +1,148 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Official Apotheca AI Brand Palette */
+    --apotheca-navy: #101B2D;
+    --apotheca-navy-elevated: #15233A;
+    --apotheca-navy-subtle: #1B2C47;
+    --apotheca-blue: #247BFA;
+    --apotheca-blue-hover: #1A68DE;
+    --apotheca-emerald: #20B78A;
+    --apotheca-gold: #F5C84C;
+    --apotheca-silver: #AAB5C4;
+    --apotheca-cloud: #F5F7FA;
+
+    --surface-canvas: #F5F7FA;
+    --surface-card: #FFFFFF;
+    --surface-muted: #EEF2F7;
+    --surface-border: #DCE3ED;
+    --text-primary: #101B2D;
+    --text-secondary: #4B5B73;
+    --text-muted: #6C7D96;
+  }
+
+  .dark {
+    --surface-canvas: #101B2D;
+    --surface-card: #15233A;
+    --surface-muted: #0D1625;
+    --surface-border: #233552;
+    --text-primary: #F5F7FA;
+    --text-secondary: #CBD5E1;
+    --text-muted: #AAB5C4;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Android / iOS Safe Area Utilities */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Smooth page settle transitions (compositor-only) */
+@keyframes apotheca-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes apotheca-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes apotheca-node-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.animate-apotheca-enter {
+  animation: apotheca-fade-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-apotheca-splash-wordmark {
+  animation: apotheca-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both;
+}
+
+.animate-apotheca-splash-descriptor {
+  animation: apotheca-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 340ms both;
+}
+
+.animate-apotheca-splash-tagline {
+  animation: apotheca-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 480ms both;
+}
+
+.animate-apotheca-orbit {
+  animation: apotheca-orbit 18s linear infinite;
+}
+
+.animate-apotheca-node {
+  animation: apotheca-node-pulse 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  header, aside, nav, .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  article {
+    border: none !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+}

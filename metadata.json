@@ -1,0 +1,8 @@
+{
+  "name": "Apotheca AI",
+  "description": "Comprehensive pharmaceutical intelligence platform for scientific evidence comparison, 3D molecular structure analysis, continuous research monitoring, and academic report publishing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

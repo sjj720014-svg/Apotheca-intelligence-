@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <defs>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#39C6E8"/>
+      <stop offset="100%" stop-color="#247BFA"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#247BFA"/>
+      <stop offset="100%" stop-color="#39C6E8"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="#F5F7FA" stroke="#DCE3ED" stroke-width="2.5"/>
+  <path d="M64 23C40.8 23 23 39.2 23 59.8c0 9.4 3.8 18 10.1 24.4l-4.4 16.5a2.6 2.6 0 0 0 3.4 3.1l16.3-6.5c4.9 1.6 10.2 2.4 15.6 2.4 23.2 0 41-16.2 41-36.8S87.2 23 64 23Z" fill="#FFFFFF" stroke="#101B2D" stroke-width="4.5" stroke-linejoin="round"/>
+  <line x1="44" y1="68" x2="64" y2="45" stroke="url(#blueGrad)" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="64" y1="45" x2="84" y2="68" stroke="#39C6E8" stroke-width="5.5" stroke-linecap="round"/>
+  <line x1="44" y1="68" x2="84" y2="68" stroke="#247BFA" stroke-opacity="0.65" stroke-width="3.5" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <circle cx="44" cy="68" r="7.5" fill="#F5F7FA" stroke="#247BFA" stroke-width="4.5"/>
+  <circle cx="84" cy="68" r="7.5" fill="#F5F7FA" stroke="#39C6E8" stroke-width="4.5"/>
+  <circle cx="64" cy="45" r="9" fill="#20B78A" stroke="#F5F7FA" stroke-width="2.5"/>
+</svg>

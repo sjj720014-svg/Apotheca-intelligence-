@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="apotheca_navy_bg">#101B2D</color>
+    <color name="apotheca_navy_elevated">#15233A</color>
+    <color name="apotheca_electric_blue">#247BFA</color>
+    <color name="apotheca_emerald">#20B78A</color>
+    <color name="apotheca_silver">#AAB5C4</color>
+    <color name="apotheca_cloud_white">#F5F7FA</color>
+    <color name="apotheca_soft_gold">#F5C84C</color>
+</resources>

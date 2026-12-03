@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Native Android 12+ SplashScreen API Theme for Apotheca Intelligence -->
+    <style name="Theme.Apotheca.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/apotheca_navy_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/apotheca_navy_bg</item>
+        <item name="postSplashScreenTheme">@style/Theme.Apotheca.Main</item>
+    </style>
+
+    <style name="Theme.Apotheca.Main" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@color/apotheca_navy_bg</item>
+        <item name="android:navigationBarColor">@color/apotheca_navy_bg</item>
+        <item name="android:windowBackground">@color/apotheca_navy_bg</item>
+    </style>
+</resources>

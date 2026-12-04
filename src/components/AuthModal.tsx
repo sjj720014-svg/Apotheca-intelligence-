@@ -341,10 +341,10 @@ export function AuthModal({
                 }
                 className="w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-2.5 py-2 text-[#101B2D] dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA]"
               >
-                <option value="gemini-4-hydrogen">Standard (gemini-4-hydrogen)</option>
-                <option value="gemini-3.1-flash-lite">Fast Extraction</option>
-                <option value="gemini-4-neon">Complex Interactive</option>
-                <option value="gemini-4-carbon">High Thinking</option>
+                <option value="gemini-3.1-flash-lite">Fast Extraction (Recommended Default)</option>
+                <option value="gemini-4-hydrogen">Standard · Auto-Fallback</option>
+                <option value="gemini-4-neon">Complex Interactive · Auto-Fallback</option>
+                <option value="gemini-4-carbon">High Thinking · Auto-Fallback</option>
               </select>
             </div>
 

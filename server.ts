@@ -9,6 +9,7 @@ import type {
   DiscoveryApproach,
   DiseaseCategory,
   GeminiModelMode,
+  GeneratedReport,
   HumanizerAction,
   HumanizerStyle,
   MonitorFrequency,
@@ -20,11 +21,13 @@ import type {
   ResearchProject,
   ResearchProjectData,
   ResearchWorkflowStage,
+  RevisionSession,
   SavedDiscoveryItem,
   SourceStatus,
   SpecializedResearchWorkflow,
   UserProfile,
 } from './src/types/apotheca.ts';
+import { normalizeRevisionSession } from './src/utils/revisionReview.ts';
 import {
   analyzeToxicologyProfile,
   buildCitationIntegrityReport,
@@ -70,11 +73,13 @@ import {
   deleteDiscoveryItem,
   deleteMonitor,
   deleteProject,
+  deleteRevisionSession,
   deleteSession,
   getChatSession,
   getDiscoveryItem,
   getProject,
   getReport,
+  getRevisionSession,
   getSharedReportByToken,
   getUserByEmail,
   getUserPreferences,
@@ -88,6 +93,7 @@ import {
   listProjectSnapshots,
   listProjects,
   listReports,
+  listRevisionSessions,
   markAlertRead,
   pingDatabase,
   saveAcademicPack,
@@ -95,20 +101,33 @@ import {
   saveDiscoveryItem,
   saveProject,
   saveReport,
+  saveRevisionSession,
   saveSession,
   saveUserPreferences,
   updateMonitorState,
 } from './server/db.ts';
 import {
+  DEFAULT_GEMINI_MODEL,
   analyzeDrugStructureAndSAR,
   analyzeEvidenceComparison,
+  buildModelConfig,
   fetchGroundedGuidelinesAndUpdates,
   formatGeminiError,
   generateAcademicReport,
   generateMechanismVideo,
   generateScientificImage,
+  getAiClient,
+  getAiProviderHealth,
   identifyResearchEntities,
+  isAbortError,
+  isGeminiConfigured,
+  isPaidTierOrLimitZeroError,
+  isQuotaOrRateLimitError,
+  parseJsonSafely,
   runPharmacologyChat,
+  runPharmacologyChatStream,
+  runWithModelFallbackDetailed,
+  verifyGeminiProvider,
 } from './server/geminiService.ts';
 import {
   computeNextRunAt,
@@ -133,6 +152,9 @@ import {
   searchPubMed,
 } from './server/scientificApis.ts';
 
+import { registerUpdateRoutes } from './server/updateRoutes.ts';
+import { startUpdateEcosystemScheduler } from './server/updateOrchestrator.ts';
+
 const PORT = 3000;
 export const app = express();
 app.set('trust proxy', 1);
@@ -147,6 +169,7 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: '12mb' }));
 app.use(optionalAuthMiddleware);
 registerConnectRoutes(app);
+registerUpdateRoutes(app);
 
 const authRateLimiter = createRateLimiter({
   windowMs: 60_000,
@@ -173,13 +196,29 @@ function sanitizeModelMode(input: unknown): GeminiModelMode {
   ) {
     return input;
   }
-  return 'gemini-4-hydrogen';
+  return DEFAULT_GEMINI_MODEL;
+}
+
+function geminiHttpStatus(err: unknown): number {
+  if (isAbortError(err)) return 499;
+  if (isPaidTierOrLimitZeroError(err)) return 402;
+  if (isQuotaOrRateLimitError(err)) return 429;
+  return 500;
+}
+
+function throwIfResearchAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const err = new Error('Request cancelled by user.');
+    err.name = 'AbortError';
+    throw err;
+  }
 }
 
 async function executeUnifiedResearch(
   query: string,
   modelMode: GeminiModelMode,
-  onProgress?: (ev: ResearchProgressEvent) => void
+  onProgress?: (ev: ResearchProgressEvent) => void,
+  signal?: AbortSignal
 ): Promise<{
   medication: string;
   disease: string;
@@ -187,6 +226,7 @@ async function executeUnifiedResearch(
   data: ResearchProjectData;
 }> {
   const emit = (stage: ResearchWorkflowStage, label: string, detail: string, progressPercent: number) => {
+    throwIfResearchAborted(signal);
     onProgress?.({
       stage,
       label,
@@ -198,6 +238,7 @@ async function executeUnifiedResearch(
 
   emit('planning', 'Planning Research Strategy', 'Extracting drug, condition, class, and optimal database search terms.', 10);
   const entities = await identifyResearchEntities(query, modelMode);
+  throwIfResearchAborted(signal);
   const medSearch =
     entities.medication && entities.medication.toLowerCase() !== 'none'
       ? entities.medication
@@ -216,8 +257,9 @@ async function executeUnifiedResearch(
     searchClinicalTrials(entities.clinicalTrialsQuery || medSearch, 8),
     fetchOpenFdaData(medSearch),
     fetchDailyMedInfo(medSearch),
-    fetchGroundedGuidelinesAndUpdates(entities.medication, entities.disease, query),
+    fetchGroundedGuidelinesAndUpdates(entities.medication, entities.disease, query, modelMode),
   ]);
+  throwIfResearchAborted(signal);
 
   if (litRes.studies.length === 0 && medSearch) {
     const fallbackTerm =
@@ -349,6 +391,208 @@ app.get('/api/diagnostics', (_req, res) => {
     databaseOk: pingDatabase(),
     pdfUnicodeFontsAvailable: fs.existsSync('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
     databases: listDbTelemetry(),
+  });
+});
+
+app.get('/api/ai/health', (_req, res) => {
+  res.json({
+    ...getAiProviderHealth(),
+    aiStats: getDiagnosticsSnapshot().aiStats,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/ai/verify-provider', researchRateLimiter, async (req, res) => {
+  const targetModel = sanitizeModelMode(req.body?.modelMode);
+  const verification = await verifyGeminiProvider(targetModel);
+  res.status(verification.geminiConfigured ? 200 : 503).json({
+    ...verification,
+    health: getAiProviderHealth(),
+  });
+});
+
+app.post('/api/ai/self-test', researchRateLimiter, async (req, res) => {
+  const modelMode = sanitizeModelMode(req.body?.modelMode);
+  const includeMediaProbe = req.body?.includeMediaProbe === true;
+  const startedAll = Date.now();
+  const configured = isGeminiConfigured();
+
+  type SelfTestCheck = {
+    id: string;
+    label: string;
+    status: 'operational' | 'partial' | 'configuration_required' | 'failed';
+    latencyMs: number;
+    modelUsed: string | null;
+    usedFallback?: boolean;
+    detail: string;
+  };
+
+  const checks: SelfTestCheck[] = [];
+
+  if (!configured) {
+    checks.push({
+      id: 'provider_key',
+      label: 'Gemini Provider Configuration',
+      status: 'configuration_required',
+      latencyMs: 0,
+      modelUsed: null,
+      detail: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+    });
+    const databases = await checkLiveDatabaseHealth(false).catch(() => []);
+    res.status(503).json({
+      ok: false,
+      ranAt: new Date().toISOString(),
+      totalDurationMs: Date.now() - startedAll,
+      checks,
+      databases,
+      health: getAiProviderHealth(),
+    });
+    return;
+  }
+
+  // 1. Live Provider + JSON Schema Structured Output
+  const t1 = Date.now();
+  try {
+    const ai = getAiClient(20000);
+    const { result, modelUsed, usedFallback } = await runWithModelFallbackDetailed(
+      modelMode,
+      (activeModel) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents: 'Return strict JSON identifying aspirin target enzyme and class.',
+          config: buildModelConfig(activeModel, 'Respond strictly with valid JSON.', {
+            responseMimeType: 'application/json',
+          }),
+        })
+    );
+    const parsed = parseJsonSafely<Record<string, unknown>>(result.text, {}, 'self_test_json');
+    const hasKeys = Object.keys(parsed).length > 0;
+    checks.push({
+      id: 'text_json',
+      label: 'Structured JSON & Entity Reasoning',
+      status: hasKeys ? (usedFallback ? 'partial' : 'operational') : 'failed',
+      latencyMs: Date.now() - t1,
+      modelUsed,
+      usedFallback,
+      detail: hasKeys
+        ? `Valid JSON returned via ${modelUsed}${usedFallback ? ` (fallback from ${modelMode})` : ''}.`
+        : 'Model returned non-JSON text.',
+    });
+  } catch (err) {
+    checks.push({
+      id: 'text_json',
+      label: 'Structured JSON & Entity Reasoning',
+      status: isPaidTierOrLimitZeroError(err) ? 'configuration_required' : 'failed',
+      latencyMs: Date.now() - t1,
+      modelUsed: null,
+      detail: formatGeminiError(err, modelMode),
+    });
+  }
+
+  // 2. Grounded Google Search Synthesis
+  const t2 = Date.now();
+  try {
+    const grounded = await fetchGroundedGuidelinesAndUpdates(
+      'Metformin',
+      'Type 2 Diabetes',
+      'Metformin mechanism and ADA guideline status',
+      modelMode
+    );
+    const ok = grounded.status.status === 'ok' && grounded.executiveSummary.length > 40;
+    checks.push({
+      id: 'grounded_search',
+      label: 'Google Search Grounded Guidelines',
+      status: ok ? 'operational' : 'partial',
+      latencyMs: Date.now() - t2,
+      modelUsed: grounded.status.message || modelMode,
+      detail: `${grounded.groundingSources.length} web grounding sources retrieved (${grounded.status.message || grounded.status.status}).`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'grounded_search',
+      label: 'Google Search Grounded Guidelines',
+      status: 'failed',
+      latencyMs: Date.now() - t2,
+      modelUsed: null,
+      detail: formatGeminiError(err, modelMode),
+    });
+  }
+
+  // 3. Humanizer Invariant Token Preservation
+  const t3 = Date.now();
+  try {
+    const hum = await runHumanizerPipeline({
+      text: 'Metformin 500 mg lowered HbA1c by 1.2% (p < 0.01) across PMID:32145678 and NCT04123456.',
+      style: 'Academic Research',
+      action: 'improve_clarity',
+      modelMode,
+    });
+    const preserved =
+      hum.qualityReview.invariantTokensPreserved === hum.qualityReview.invariantTokensTotal;
+    checks.push({
+      id: 'humanizer',
+      label: 'Humanizer AI & Token Integrity',
+      status: preserved ? 'operational' : 'partial',
+      latencyMs: Date.now() - t3,
+      modelUsed: modelMode,
+      detail: `Preserved ${hum.qualityReview.invariantTokensPreserved}/${hum.qualityReview.invariantTokensTotal} invariant clinical tokens.`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'humanizer',
+      label: 'Humanizer AI & Token Integrity',
+      status: isPaidTierOrLimitZeroError(err) ? 'configuration_required' : 'failed',
+      latencyMs: Date.now() - t3,
+      modelUsed: null,
+      detail: formatGeminiError(err, modelMode),
+    });
+  }
+
+  // 4. Optional Live Image Generation Probe (Paid-tier check)
+  if (includeMediaProbe) {
+    const t4 = Date.now();
+    try {
+      const img = await generateScientificImage(
+        'Minimal schematic of a small molecule binding a transmembrane receptor pocket',
+        '1K',
+        '16:9'
+      );
+      checks.push({
+        id: 'media_image',
+        label: 'Scientific Illustration Media Model',
+        status: img.imageUrl ? 'operational' : 'failed',
+        latencyMs: Date.now() - t4,
+        modelUsed: img.modelUsed,
+        detail: `Generated real illustration via ${img.modelUsed}.`,
+      });
+    } catch (err) {
+      checks.push({
+        id: 'media_image',
+        label: 'Scientific Illustration Media Model',
+        status: isPaidTierOrLimitZeroError(err) ? 'configuration_required' : 'failed',
+        latencyMs: Date.now() - t4,
+        modelUsed: null,
+        detail: formatGeminiError(err, 'gemini-3.1-flash-lite-image'),
+      });
+    }
+  }
+
+  // 5. Scientific Databases Live Probe
+  const databases = await checkLiveDatabaseHealth(true);
+  const liveOkCount = databases.filter((d) => d.status === 'ok').length;
+  const okAll = checks.every((c) => c.status === 'operational' || c.status === 'partial');
+  recordTestRunStatus(
+    okAll && liveOkCount > 0,
+    `AI Self-Test: ${checks.filter((c) => c.status === 'operational' || c.status === 'partial').length}/${checks.length} AI probes healthy; ${liveOkCount}/${databases.length} DBs online.`
+  );
+
+  res.json({
+    ok: okAll,
+    ranAt: new Date().toISOString(),
+    totalDurationMs: Date.now() - startedAll,
+    checks,
+    databases,
+    health: getAiProviderHealth(),
   });
 });
 
@@ -661,6 +905,13 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      abortController.abort();
+    }
+  });
+
   const sendEvent = (payload: Record<string, unknown>) => {
     if (!res.writableEnded) {
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
@@ -668,9 +919,14 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
   };
 
   try {
-    const result = await executeUnifiedResearch(query, modelMode, (event) => {
-      sendEvent({ type: 'progress', event });
-    });
+    const result = await executeUnifiedResearch(
+      query,
+      modelMode,
+      (event) => {
+        sendEvent({ type: 'progress', event });
+      },
+      abortController.signal
+    );
     const now = new Date().toISOString();
     const project: ResearchProject = {
       id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -758,7 +1014,7 @@ app.post('/api/research/run', researchRateLimiter, async (req, res) => {
     });
     res.json({ project, snapshots: listProjectSnapshots(project.id) });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -835,7 +1091,7 @@ app.post('/api/projects/:id/refresh', researchRateLimiter, async (req, res) => {
       diffSummary,
     });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -896,7 +1152,7 @@ app.post('/api/evidence/compare', researchRateLimiter, async (req, res) => {
     );
     res.json({ comparison });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -942,7 +1198,7 @@ app.post('/api/evidence/verify', researchRateLimiter, async (req, res) => {
     );
     res.json({ citationIntegrity: integrity });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -970,7 +1226,7 @@ app.post('/api/knowledge-graph/build', researchRateLimiter, async (req, res) => 
     saveProject(project, 'Knowledge graph updated.', req.user?.id ?? null);
     res.json({ knowledgeGraph: graph });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1002,7 +1258,7 @@ app.post('/api/structure/analyze', researchRateLimiter, async (req, res) => {
       sourcesStatus: [pubchemRes.status, fdaRes.status, pubmedRes.status],
     });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1019,7 +1275,7 @@ app.post('/api/drugs/monograph', researchRateLimiter, async (req, res) => {
     const monograph = await generateDrugMonograph(drugName, modelMode);
     res.json({ monograph });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1038,7 +1294,7 @@ app.post('/api/drugs/compare', researchRateLimiter, async (req, res) => {
     const comparison = await compareMultipleDrugs(cleanDrugs, condition, modelMode);
     res.json({ comparison });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1070,7 +1326,7 @@ app.post('/api/toxicology/analyze', researchRateLimiter, async (req, res) => {
     const profile = await analyzeToxicologyProfile(substance, modelMode);
     res.json({ profile });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1101,7 +1357,7 @@ app.post('/api/academic/generate', researchRateLimiter, async (req, res) => {
     saveAcademicPack(pack, req.user?.id ?? null);
     res.json({ pack });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1174,7 +1430,7 @@ app.post('/api/disease/analyze', researchRateLimiter, async (req, res) => {
     });
     res.json({ profile, savedItem: saved });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1208,7 +1464,7 @@ app.post('/api/discovery/candidate', researchRateLimiter, async (req, res) => {
     saveDiscoveryItem(saved, req.user?.id ?? null);
     res.json({ candidate, savedItem: saved });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1237,7 +1493,7 @@ app.post('/api/discovery/repurposing', researchRateLimiter, async (req, res) => 
     saveDiscoveryItem(saved, req.user?.id ?? null);
     res.json({ analysis, savedItem: saved });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1265,7 +1521,7 @@ app.post('/api/hypothesis/generate', researchRateLimiter, async (req, res) => {
     saveDiscoveryItem(saved, req.user?.id ?? null);
     res.json({ result, savedItem: saved });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1284,7 +1540,197 @@ app.post('/api/humanizer/rewrite', researchRateLimiter, async (req, res) => {
     const result = await runHumanizerPipeline({ text, style, action, modelMode });
     res.json({ result });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
+  }
+});
+
+app.get('/api/humanizer/sessions', (req, res) => {
+  const userId = req.user?.id ?? null;
+  res.json({ sessions: listRevisionSessions(userId) });
+});
+
+app.get('/api/humanizer/sessions/:id', (req, res) => {
+  const session = getRevisionSession(req.params.id, req.user?.id ?? null);
+  if (!session) {
+    res.status(404).json({ error: 'Revision session not found or unauthorized.' });
+    return;
+  }
+  res.json({ session });
+});
+
+app.put('/api/humanizer/sessions/:id', (req, res) => {
+  const id = req.params.id;
+  if (!/^[a-zA-Z0-9._-]{4,80}$/.test(id)) {
+    res.status(400).json({ error: 'Invalid revision session identifier.' });
+    return;
+  }
+
+  const rawSession = req.body?.session as RevisionSession | undefined;
+  if (
+    !rawSession ||
+    rawSession.id !== id ||
+    !Array.isArray(rawSession.paragraphs) ||
+    rawSession.paragraphs.length === 0
+  ) {
+    res.status(400).json({ error: 'Valid revision session payload with paragraphs is required.' });
+    return;
+  }
+
+  for (const p of rawSession.paragraphs) {
+    if (
+      !p ||
+      typeof p.id !== 'string' ||
+      !p.id.trim() ||
+      typeof p.originalText !== 'string' ||
+      typeof p.revisedText !== 'string' ||
+      (p.decision !== 'PENDING' &&
+        p.decision !== 'REVISION_ACCEPTED' &&
+        p.decision !== 'REVISION_REJECTED')
+    ) {
+      res.status(400).json({ error: 'Malformed paragraph entry or invalid decision state.' });
+      return;
+    }
+  }
+
+  try {
+    const normalized = normalizeRevisionSession({
+      ...rawSession,
+      updatedAt: new Date().toISOString(),
+    });
+    const saved = saveRevisionSession(normalized, req.user?.id ?? null);
+    res.json({ ok: true, session: saved, savedAt: saved.updatedAt });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to save revision session.';
+    const status = /Unauthorized/i.test(msg) ? 403 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+app.delete('/api/humanizer/sessions/:id', (req, res) => {
+  const deleted = deleteRevisionSession(req.params.id, req.user?.id ?? null);
+  if (!deleted) {
+    res.status(404).json({ error: 'Revision session not found or unauthorized.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/humanizer/export', async (req, res) => {
+  const title =
+    typeof req.body?.title === 'string' && req.body.title.trim()
+      ? req.body.title.trim().slice(0, 140)
+      : 'Final Revised Scientific Manuscript';
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const styleLabel =
+    typeof req.body?.style === 'string' && req.body.style.trim()
+      ? req.body.style.trim()
+      : 'Academic Research';
+  const format = String(req.body?.format || 'docx').toLowerCase();
+  const acceptedCount = Number(req.body?.acceptedCount ?? 0);
+  const rejectedCount = Number(req.body?.rejectedCount ?? 0);
+
+  if (!text || text.length > 100000) {
+    res.status(400).json({ error: 'Manuscript text is required for export (max 100,000 characters).' });
+    return;
+  }
+
+  const safeBase =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 48) || 'revised_manuscript';
+
+  const nowIso = new Date().toISOString();
+  const syntheticReport: GeneratedReport = {
+    id: `hum_export_${Date.now()}`,
+    projectId: '',
+    title,
+    subtitle: `Final Assembled Manuscript · ${styleLabel} (${acceptedCount} accepted, ${rejectedCount} original retained)`,
+    config: {
+      style: 'Detailed pharmaceutical report',
+      length: 'Standard',
+      depth: 'Graduate / PharmD',
+      citationStyle: 'Vancouver',
+      language: 'English',
+      modelMode: DEFAULT_GEMINI_MODEL,
+    },
+    createdAt: nowIso,
+    lastVerifiedAt: nowIso,
+    keywords: ['Scientific Manuscript', styleLabel, 'Revision Review'],
+    sections: {
+      titlePage: {
+        title,
+        subtitle: `Assembled via Apotheca Intelligence Humanizer AI · Style: ${styleLabel}`,
+        subjectCompound: title,
+        drugClass: 'Manuscript Revision Export',
+        dateGenerated: nowIso,
+        lastVerificationDate: nowIso,
+        citationStandard: 'Vancouver',
+      },
+      abstract: `Final assembled scientific manuscript following paragraph-by-paragraph editorial review (${acceptedCount} revisions accepted, ${rejectedCount} original paragraphs retained).`,
+      keywords: ['Manuscript Revision', styleLabel],
+      researchQuestion: title,
+      introduction: '',
+      background: '',
+      researchMethodology: '',
+      scientificEvidence: '',
+      detailedFindings: text,
+      evidenceComparison: '',
+      pharmaceuticalAndClinicalImplications: '',
+      limitations: '',
+      researchGaps: '',
+      discussion: '',
+      conclusion: '',
+      establishedFacts: [],
+      preliminaryFindings: [],
+      references: [],
+    },
+    evidenceTable: [],
+    analoguesTable: [],
+  };
+
+  const started = Date.now();
+  try {
+    if (format === 'md' || format === 'markdown') {
+      const md = `# ${title}\n\n${text}\n`;
+      recordExportEvent({ format: 'md', durationMs: Date.now() - started, success: true });
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.md"`);
+      res.send(md);
+      return;
+    }
+
+    if (format === 'html') {
+      const html = exportReportToHtml(syntheticReport);
+      recordExportEvent({ format: 'html', durationMs: Date.now() - started, success: true });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.html"`);
+      res.send(html);
+      return;
+    }
+
+    if (format === 'pdf') {
+      const pdfBuf = await exportReportToPdf(syntheticReport);
+      recordExportEvent({ format: 'pdf', durationMs: Date.now() - started, success: true });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.pdf"`);
+      res.send(pdfBuf);
+      return;
+    }
+
+    const docxBuf = await exportReportToDocx(syntheticReport);
+    recordExportEvent({ format: 'docx', durationMs: Date.now() - started, success: true });
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.docx"`);
+    res.send(docxBuf);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Manuscript export failed';
+    recordExportEvent({ format, durationMs: Date.now() - started, success: false, error: msg });
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -1472,7 +1918,7 @@ app.post('/api/reports/generate', researchRateLimiter, async (req, res) => {
     });
     res.json({ report });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, config.modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, config.modelMode) });
   }
 });
 
@@ -1661,6 +2107,93 @@ app.get('/api/chat', (req, res) => {
   res.json(getChatSession(projectId, userId));
 });
 
+app.post('/api/chat/stream', researchRateLimiter, async (req, res) => {
+  const userId = req.user?.id ?? null;
+  const projectId =
+    typeof req.body?.projectId === 'string' && req.body.projectId ? req.body.projectId : null;
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const modelMode = sanitizeModelMode(req.body?.modelMode);
+
+  if (!message || message.length > 8000) {
+    res.status(400).json({ error: 'Message text is required (max 8,000 characters).' });
+    return;
+  }
+
+  const project = projectId ? getProject(projectId, userId) : null;
+  if (projectId && !project) {
+    res.status(404).json({ error: 'Project not found or unauthorized.' });
+    return;
+  }
+
+  const session = getChatSession(projectId, userId);
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      abortController.abort();
+    }
+  });
+
+  const sendSse = (payload: Record<string, unknown>) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  try {
+    const reply = await runPharmacologyChatStream(
+      project,
+      session.messages,
+      message,
+      modelMode,
+      (delta) => {
+        sendSse({ type: 'delta', text: delta });
+      },
+      { signal: abortController.signal }
+    );
+
+    const now = new Date().toISOString();
+    const userMsg: ChatMessage = {
+      id: `msg_u_${Date.now()}`,
+      role: 'user',
+      text: message,
+      createdAt: now,
+    };
+    const modelMsg: ChatMessage = {
+      id: `msg_m_${Date.now() + 1}`,
+      role: 'model',
+      text: reply.aborted ? `${reply.text}\n\n[Generation stopped]` : reply.text,
+      createdAt: new Date().toISOString(),
+      modelUsed: reply.modelUsed,
+      usedFallback: reply.usedFallback,
+      groundingSources: reply.groundingSources,
+    };
+    const updatedMessages = [...session.messages, userMsg, modelMsg];
+    saveChatSession(projectId, reply.modelUsed, updatedMessages, userId);
+
+    sendSse({
+      type: 'done',
+      messages: updatedMessages,
+      modelUsed: reply.modelUsed,
+      usedFallback: reply.usedFallback,
+      aborted: reply.aborted,
+    });
+  } catch (err) {
+    sendSse({
+      type: 'error',
+      status: geminiHttpStatus(err),
+      error: formatGeminiError(err, modelMode),
+    });
+  } finally {
+    res.end();
+  }
+});
+
 app.post('/api/chat', researchRateLimiter, async (req, res) => {
   const userId = req.user?.id ?? null;
   const projectId =
@@ -1707,7 +2240,7 @@ app.post('/api/chat', researchRateLimiter, async (req, res) => {
       usedFallback: reply.usedFallback,
     });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
 });
 
@@ -1719,7 +2252,7 @@ app.delete('/api/chat', (req, res) => {
     res.status(404).json({ error: 'Project not found or unauthorized.' });
     return;
   }
-  saveChatSession(projectId, 'gemini-4-hydrogen', [], userId);
+  saveChatSession(projectId, DEFAULT_GEMINI_MODEL, [], userId);
   res.json({ ok: true });
 });
 
@@ -1742,7 +2275,9 @@ app.post('/api/media/image', researchRateLimiter, async (req, res) => {
     const result = await generateScientificImage(prompt, imageSize, aspectRatio);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, 'gemini-3-pro-image-preview') });
+    const fallbackImgModel =
+      imageSize === '2K' || imageSize === '4K' ? 'gemini-nano-banana-2.1' : 'gemini-3.1-flash-lite-image';
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, fallbackImgModel) });
   }
 });
 
@@ -1759,7 +2294,7 @@ app.post('/api/media/video', researchRateLimiter, async (req, res) => {
     const result = await generateMechanismVideo(prompt, aspectRatio);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, 'gemini-omni-1.2-flash') });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, 'gemini-omni-1.2-flash') });
   }
 });
 
@@ -1787,6 +2322,7 @@ app.use(
 
 export async function startServer() {
   startMonitorScheduler();
+  startUpdateEcosystemScheduler();
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');

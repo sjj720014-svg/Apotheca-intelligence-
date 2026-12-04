@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Atom,
   ExternalLink,
   Film,
   Image as ImageIcon,
   Search,
+  X,
 } from 'lucide-react';
 import type { DrugStructureData, GeminiModelMode } from '../types/apotheca.ts';
 import { Molecule3DViewport } from './Molecule3DViewport.tsx';
@@ -33,13 +34,13 @@ export function DrugStructureView({
   const [localStructure, setLocalStructure] = useState<DrugStructureData | null>(null);
   const [chemTab, setChemTab] = useState<ChemSectionTab>('sar');
 
-  // Scientific Illustration (gemini-3-pro-image-preview with 1K/2K/4K selector)
+  // Scientific Illustration (gemini-3.1-flash-lite-image default, 2K/4K via Nano Banana 2.1 / Gemini 3 Pro Image)
   const [imgPrompt, setImgPrompt] = useState('');
   const [imageSize, setImageSize] = useState<'1K' | '2K' | '4K'>('1K');
   const [imgAspect, setImgAspect] = useState<'16:9' | '4:3' | '1:1'>('16:9');
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
-  const [generatedImg, setGeneratedImg] = useState<{ url: string; caption: string } | null>(null);
+  const [generatedImg, setGeneratedImg] = useState<{ url: string; caption: string; modelUsed?: string } | null>(null);
 
   // Mechanism Video (gemini-omni-1.2-flash via Interactions API)
   const [vidPrompt, setVidPrompt] = useState('');
@@ -47,6 +48,13 @@ export function DrugStructureView({
   const [vidLoading, setVidLoading] = useState(false);
   const [vidError, setVidError] = useState<string | null>(null);
   const [generatedVid, setGeneratedVid] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     setLocalStructure(null);
@@ -68,11 +76,16 @@ export function DrugStructureView({
       setError('Enter a compound or medication name for PubChem structure lookup.');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/structure/analyze', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -84,8 +97,11 @@ export function DrugStructureView({
       setLocalStructure(json.structure);
       onStructureLoaded?.(json.structure);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to retrieve chemical structure');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Failed to retrieve chemical structure');
+      }
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   };
@@ -100,11 +116,16 @@ export function DrugStructureView({
       setImgError('Enter a scientific illustration prompt.');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setImgLoading(true);
     setImgError(null);
     try {
       const res = await fetch('/api/media/image', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -117,10 +138,13 @@ export function DrugStructureView({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Image generation failed');
-      setGeneratedImg({ url: json.imageUrl, caption: json.caption });
+      setGeneratedImg({ url: json.imageUrl, caption: json.caption, modelUsed: json.modelUsed });
     } catch (err) {
-      setImgError(err instanceof Error ? err.message : 'Image generation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setImgError(err instanceof Error ? err.message : 'Image generation failed');
+      }
     } finally {
+      abortRef.current = null;
       setImgLoading(false);
     }
   };
@@ -135,11 +159,16 @@ export function DrugStructureView({
       setVidError('Enter a mechanism animation prompt.');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setVidLoading(true);
     setVidError(null);
     try {
       const res = await fetch('/api/media/video', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -153,8 +182,11 @@ export function DrugStructureView({
       if (!res.ok) throw new Error(json.error || 'Video generation failed');
       setGeneratedVid(json.videoDataUrl);
     } catch (err) {
-      setVidError(err instanceof Error ? err.message : 'Video generation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setVidError(err instanceof Error ? err.message : 'Video generation failed');
+      }
     } finally {
+      abortRef.current = null;
       setVidLoading(false);
     }
   };
@@ -183,14 +215,26 @@ export function DrugStructureView({
               className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
             />
           </div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
-          >
-            <Search className="h-4 w-4" />
-            <span>{loading ? 'Querying PubChem...' : 'Analyze Structure'}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
+            >
+              <Search className="h-4 w-4" />
+              <span>{loading ? 'Querying PubChem...' : 'Analyze Structure'}</span>
+            </button>
+            {loading && (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {error && (
@@ -581,7 +625,8 @@ export function DrugStructureView({
                   Scientific Mechanism Illustration
                 </h3>
                 <span className="font-mono text-[11px] text-[#6C7D96] dark:text-[#AAB5C4]">
-                  gemini-3-pro-image-preview
+                  {generatedImg?.modelUsed ||
+                    (imageSize === '1K' ? 'gemini-3.1-flash-lite-image' : 'gemini-nano-banana-2.1')}
                 </span>
               </div>
               <p className="mt-1 text-xs text-[#4B5B73] dark:text-[#AAB5C4]">

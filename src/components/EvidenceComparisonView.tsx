@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import type {
   CitationIntegrityResult,
@@ -50,6 +51,13 @@ export function EvidenceComparisonView({
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
   const [localResult, setLocalResult] = useState<EvidenceComparisonResult | null>(null);
   const [localIntegrity, setLocalIntegrity] = useState<CitationIntegrityResult | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('quality');
@@ -88,11 +96,16 @@ export function EvidenceComparisonView({
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/evidence/compare', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -108,18 +121,26 @@ export function EvidenceComparisonView({
       setLocalResult(json.comparison);
       onComparisonCreated?.(json.comparison);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to compare studies');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Failed to compare studies');
+      }
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   };
 
   const handleRunVerification = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setVerifying(true);
     setError(null);
     try {
       const res = await fetch('/api/evidence/verify', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -135,8 +156,11 @@ export function EvidenceComparisonView({
       setLocalIntegrity(json.citationIntegrity);
       onIntegrityUpdated?.(json.citationIntegrity);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Verification failed');
+      }
     } finally {
+      abortRef.current = null;
       setVerifying(false);
     }
   };
@@ -255,14 +279,26 @@ export function EvidenceComparisonView({
               className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 font-mono text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
             />
           </div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
-          >
-            <Search className="h-4 w-4" />
-            <span>{loading ? 'Analyzing Studies...' : 'Compare Evidence'}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
+            >
+              <Search className="h-4 w-4" />
+              <span>{loading ? 'Analyzing Studies...' : 'Compare Evidence'}</span>
+            </button>
+            {loading && (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {error && (

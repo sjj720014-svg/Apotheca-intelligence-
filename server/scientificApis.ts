@@ -56,7 +56,11 @@ function setCached(key: string, value: unknown, ttlMs = 10 * 60 * 1000): void {
   apiCache.set(key, { expiresAt: now + ttlMs, value });
 }
 
-async function fetchJsonWithTimeout(url: string, cacheTtlMs = 8 * 60 * 1000): Promise<unknown> {
+async function fetchJsonWithTimeout(
+  url: string,
+  cacheTtlMs = 8 * 60 * 1000,
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<unknown> {
   const cached = getCached<unknown>(`json:${url}`);
   if (cached !== undefined) return cached;
 
@@ -67,7 +71,7 @@ async function fetchJsonWithTimeout(url: string, cacheTtlMs = 8 * 60 * 1000): Pr
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         signal: controller.signal,
@@ -76,10 +80,10 @@ async function fetchJsonWithTimeout(url: string, cacheTtlMs = 8 * 60 * 1000): Pr
           Accept: 'application/json',
         },
       });
-      if ((res.status === 429 || res.status === 503) && attempt === 1) {
+      if ((res.status === 429 || res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) && attempt === 1) {
         retried = true;
         clearTimeout(timer);
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 650));
         continue;
       }
       if (!res.ok) {
@@ -398,6 +402,10 @@ export async function searchPubMed(
       const isRetracted =
         pubTypes.some((t) => /retracted publication|retraction of/i.test(t)) ||
         /^retracted:/i.test(title);
+      const isCorrection = pubTypes.some((t) => /erratum|correction/i.test(t));
+      const correctionNote = isCorrection
+        ? `Correction/Erratum indexed (${pubTypes.filter((t) => /erratum|correction/i.test(t)).join(', ')})`
+        : null;
 
       const doiMatch = artXml.match(/<ArticleId IdType="doi"[^>]*>([^<]+)<\/ArticleId>/i);
       const doi = doiMatch ? decodeXmlEntities(doiMatch[1].trim()) : null;
@@ -421,6 +429,8 @@ export async function searchPubMed(
         abstract,
         sourceDatabase: 'PubMed',
         isRetracted,
+        isCorrection,
+        correctionNote,
       });
     }
 
@@ -482,10 +492,13 @@ export async function searchEuropePmc(
   const checkedAt = new Date().toISOString();
   const t0 = Date.now();
   try {
-    const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+    const coreUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
       query
     )}&format=json&resultType=core&pageSize=${maxResults}`;
-    const json = (await fetchJsonWithTimeout(url)) as {
+    const liteUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+      query
+    )}&format=json&resultType=lite&pageSize=${maxResults}`;
+    let json: {
       resultList?: {
         result?: Array<{
           id?: string;
@@ -505,6 +518,11 @@ export async function searchEuropePmc(
         }>;
       };
     };
+    try {
+      json = (await fetchJsonWithTimeout(coreUrl, 8 * 60 * 1000, 14000)) as typeof json;
+    } catch {
+      json = (await fetchJsonWithTimeout(liteUrl, 8 * 60 * 1000, 12000)) as typeof json;
+    }
 
     const items = json.resultList?.result ?? [];
     const studies: PubMedStudy[] = items.map((item) => {

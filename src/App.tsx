@@ -54,7 +54,7 @@ import { MonitoringDashboardView } from './components/MonitoringDashboardView.ts
 import { PharmacologyChatDrawer } from './components/PharmacologyChatDrawer.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportGeneratorView } from './components/ReportGeneratorView.tsx';
-import { SettingsAboutView } from './components/SettingsAboutView.tsx';
+import { SettingsAboutView, type SettingsSectionId } from './components/SettingsAboutView.tsx';
 import { SplashScreen } from './components/SplashScreen.tsx';
 import {
   clearReadNotificationsApi,
@@ -182,6 +182,7 @@ export default function App() {
   const [assistantSeedPrompt, setAssistantSeedPrompt] = useState<string | undefined>(undefined);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('workspace');
 
   // Splash Screen & Configurable Attribution State
   const [splashDismissed, setSplashDismissed] = useState(false);
@@ -212,7 +213,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>({
     defaultMode: 'research',
-    defaultModelMode: 'gemini-4-hydrogen',
+    defaultModelMode: 'gemini-3.1-flash-lite',
     defaultCitationStyle: 'Vancouver',
     defaultLanguage: 'English',
     darkMode: false,
@@ -228,7 +229,7 @@ export default function App() {
   const [sharedReport, setSharedReport] = useState<GeneratedReport | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
 
-  const [modelMode, setModelMode] = useState<GeminiModelMode>('gemini-4-hydrogen');
+  const [modelMode, setModelMode] = useState<GeminiModelMode>('gemini-3.1-flash-lite');
   const [queryInput, setQueryInput] = useState('');
   const [researchLoading, setResearchLoading] = useState(false);
   const [progressEvent, setProgressEvent] = useState<ResearchProgressEvent | null>(null);
@@ -798,6 +799,16 @@ export default function App() {
     };
   }, []);
 
+  // Serverless / offline-WS polling fallback so Connect remains synchronized when WebSocket is unavailable
+  useEffect(() => {
+    if (!authToken || !isOnline || wsConnected) return;
+    const timer = window.setInterval(() => {
+      void loadConnectNotifications();
+      void loadConnectConversations();
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [authToken, isOnline, wsConnected, loadConnectNotifications, loadConnectConversations]);
+
   // Automatically flush queued offline messages when connectivity is restored
   useEffect(() => {
     if (!isOnline || !authToken || !currentUser || outboxQueue.length === 0) return;
@@ -1115,6 +1126,16 @@ export default function App() {
     } else if (target.type === 'discovery') {
       navigate({ tab: 'discovery', mode: 'discovery', mobileNavOpen: false });
     } else if (target.type === 'settings') {
+      if (
+        target.section === 'updates' ||
+        target.section === 'about' ||
+        target.section === 'brand' ||
+        target.section === 'workspace'
+      ) {
+        setSettingsSection(target.section);
+      } else {
+        setSettingsSection('workspace');
+      }
       navigate({ tab: 'settings', mobileNavOpen: false });
     } else {
       navigate({ tab: 'dashboard', mobileNavOpen: false });
@@ -1342,10 +1363,10 @@ export default function App() {
                 onChange={(e) => setModelMode(e.target.value as GeminiModelMode)}
                 className="h-[34px] rounded-lg border border-[#DCE3ED] bg-white px-2.5 text-xs text-[#101B2D] focus:border-[#247BFA] focus:outline-none dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]"
               >
-                <option value="gemini-4-hydrogen">Standard · Search Grounded</option>
-                <option value="gemini-3.1-flash-lite">Fast Extraction</option>
-                <option value="gemini-4-neon">Complex Interactive</option>
-                <option value="gemini-4-carbon">High Thinking Mode</option>
+                <option value="gemini-3.1-flash-lite">Fast Extraction · Grounded Default</option>
+                <option value="gemini-4-hydrogen">Standard · Auto-Fallback</option>
+                <option value="gemini-4-neon">Complex Interactive · Auto-Fallback</option>
+                <option value="gemini-4-carbon">High Thinking · Auto-Fallback</option>
               </select>
             </label>
 
@@ -1645,6 +1666,7 @@ export default function App() {
               projectId={activeProject?.id ?? null}
               projectTitle={activeProject?.title}
               authToken={authToken}
+              modelMode={modelMode}
               initialPrompt={assistantSeedPrompt}
               onInitialPromptConsumed={() => setAssistantSeedPrompt(undefined)}
             />
@@ -1794,9 +1816,21 @@ export default function App() {
                 </div>
 
                 {researchError && (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{researchError}</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{researchError}</span>
+                    </div>
+                    {queryInput.trim().length >= 3 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRunUnifiedResearch(undefined, queryInput)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-800"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Retry</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </form>
@@ -2425,9 +2459,14 @@ export default function App() {
               token={authToken}
               darkMode={darkMode}
               developerAttribution={developerAttribution}
+              initialSection={settingsSection}
               onUpdateDeveloperAttribution={handleUpdateDeveloperAttribution}
               onToggleDarkMode={setDarkMode}
               onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+              onRequireSignIn={() => setAuthModalOpen(true)}
+              onRefreshMonitoringData={() => {
+                void loadMonitoringData();
+              }}
               onAuthSuccess={(token, user, prefs) => {
                 didAutoSelectRef.current = false;
                 setActiveProject(null);
@@ -2610,6 +2649,7 @@ export default function App() {
           projectId={activeProject?.id ?? null}
           projectTitle={activeProject?.title}
           authToken={authToken}
+          modelMode={modelMode}
         />
       )}
 

@@ -16,13 +16,23 @@ import type {
   ResearchMonitor,
   ResearchProject,
   ResearchProjectData,
+  RevisionSession,
+  RevisionSessionSummary,
   SavedDiscoveryItem,
   SourceStatus,
   UserPreferences,
   UserProfile,
 } from '../src/types/apotheca.ts';
+import {
+  getRevisionCounts,
+  normalizeRevisionSession,
+  summarizeRevisionSession,
+} from '../src/utils/revisionReview.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const IS_SERVERLESS = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join('/tmp', 'apotheca-data')
+  : path.resolve(process.cwd(), 'data');
 const DB_PATH = process.env.APOTHECA_DB_PATH
   ? path.resolve(process.env.APOTHECA_DB_PATH)
   : path.join(DATA_DIR, 'apotheca.db');
@@ -214,6 +224,17 @@ db.exec(`
     payload_json TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS revision_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    document_title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'in_review',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    session_json TEXT NOT NULL
+  );
+
   -- APOTHECA CONNECT TABLES
   CREATE TABLE IF NOT EXISTS connect_conversations (
     id TEXT PRIMARY KEY,
@@ -402,7 +423,7 @@ export interface MonitorBaseline {
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   defaultMode: 'research',
-  defaultModelMode: 'gemini-4-hydrogen',
+  defaultModelMode: 'gemini-3.1-flash-lite',
   defaultCitationStyle: 'Vancouver',
   defaultLanguage: 'English',
   darkMode: false,
@@ -1227,7 +1248,7 @@ export function getChatSession(
     return {
       id,
       projectId,
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.1-flash-lite',
       messages: [],
     };
   }
@@ -1344,6 +1365,111 @@ export function deleteDiscoveryItem(id: string, userId?: string | null): boolean
   const existing = getDiscoveryItem(id, userId);
   if (!existing) return false;
   db.prepare(`DELETE FROM discovery_profiles WHERE id = ?`).run(id);
+  return true;
+}
+
+export function saveRevisionSession(
+  session: RevisionSession,
+  userId?: string | null
+): RevisionSession {
+  const existingRow = db
+    .prepare(`SELECT user_id FROM revision_sessions WHERE id = ?`)
+    .get(session.id) as { user_id?: string | null } | undefined;
+
+  if (existingRow) {
+    const existingOwner = existingRow.user_id ? String(existingRow.user_id) : null;
+    if (existingOwner !== (userId ?? null)) {
+      throw new Error('Unauthorized revision session modification.');
+    }
+  }
+
+  const normalized = normalizeRevisionSession(session);
+  const counts = getRevisionCounts(normalized.paragraphs);
+  const status = counts.isComplete ? 'completed' : 'in_review';
+
+  db.prepare(
+    `INSERT INTO revision_sessions (id, user_id, document_title, status, created_at, updated_at, version, session_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       document_title = excluded.document_title,
+       status = excluded.status,
+       updated_at = excluded.updated_at,
+       version = excluded.version,
+       session_json = excluded.session_json`
+  ).run(
+    normalized.id,
+    userId ?? null,
+    normalized.documentTitle,
+    status,
+    normalized.createdAt,
+    normalized.updatedAt,
+    normalized.version,
+    JSON.stringify(normalized)
+  );
+
+  return normalized;
+}
+
+export function getRevisionSession(
+  id: string,
+  userId?: string | null
+): RevisionSession | null {
+  const r = db
+    .prepare(`SELECT user_id, session_json FROM revision_sessions WHERE id = ?`)
+    .get(id) as { user_id?: string | null; session_json?: unknown } | undefined;
+  if (!r) return null;
+  const ownerId = r.user_id ? String(r.user_id) : null;
+  if (ownerId !== (userId ?? null)) {
+    return null;
+  }
+  const parsed = safeDbJsonParse<RevisionSession | null>(
+    r.session_json,
+    null,
+    `revision_session:${id}`
+  );
+  return parsed ? normalizeRevisionSession(parsed) : null;
+}
+
+export function listRevisionSessions(
+  userId?: string | null,
+  limit = 20
+): RevisionSessionSummary[] {
+  const rows = userId
+    ? (db
+        .prepare(
+          `SELECT id, session_json FROM revision_sessions
+           WHERE user_id = ?
+           ORDER BY updated_at DESC
+           LIMIT ?`
+        )
+        .all(userId, limit) as Array<{ id: string; session_json: unknown }>)
+    : (db
+        .prepare(
+          `SELECT id, session_json FROM revision_sessions
+           WHERE user_id IS NULL
+           ORDER BY updated_at DESC
+           LIMIT ?`
+        )
+        .all(limit) as Array<{ id: string; session_json: unknown }>);
+
+  const out: RevisionSessionSummary[] = [];
+  for (const r of rows) {
+    const parsed = safeDbJsonParse<RevisionSession | null>(
+      r.session_json,
+      null,
+      `revision_session_list:${r.id}`
+    );
+    if (parsed) {
+      out.push(summarizeRevisionSession(normalizeRevisionSession(parsed)));
+    }
+  }
+  return out;
+}
+
+export function deleteRevisionSession(id: string, userId?: string | null): boolean {
+  const existing = getRevisionSession(id, userId);
+  if (!existing) return false;
+  db.prepare(`DELETE FROM revision_sessions WHERE id = ?`).run(id);
   return true;
 }
 

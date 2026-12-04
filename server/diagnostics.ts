@@ -309,7 +309,11 @@ export function getDiagnosticsSnapshot(): DiagnosticsSnapshot {
   return {
     startedAt,
     uptimeSeconds: Math.round((Date.now() - startedMs) / 1000),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+    geminiConfigured: Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY' &&
+        process.env.GEMINI_API_KEY.trim().length > 8
+    ),
     aiStats: {
       totalCalls: aiStatsInternal.totalCalls,
       fallbacksTriggered: aiStatsInternal.fallbacksTriggered,

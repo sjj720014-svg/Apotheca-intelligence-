@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -11,6 +11,7 @@ import {
   Share2,
   ShieldCheck,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   AcademicDepth,
@@ -86,6 +87,13 @@ export function ReportGeneratorView({
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     setError(null);
@@ -115,12 +123,17 @@ export function ReportGeneratorView({
 
   const handleGenerate = async () => {
     if (!project) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setGenerating(true);
     setError(null);
     setShareUrl(null);
     try {
       const res = await fetch('/api/reports/generate', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -143,8 +156,11 @@ export function ReportGeneratorView({
       setActiveReport(json.report);
       onReportGenerated(json.report);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate academic report');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Failed to generate academic report');
+      }
     } finally {
+      abortRef.current = null;
       setGenerating(false);
     }
   };
@@ -296,15 +312,27 @@ export function ReportGeneratorView({
                 {moleculeSnapshotDataUrl && ' · 3D Molecular Snapshot attached'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={generating}
-              className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>{generating ? 'Drafting & Critic Auditing...' : 'Generate Academic Report'}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={generating}
+                className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#247BFA] px-5 text-sm font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>{generating ? 'Drafting & Critic Auditing...' : 'Generate Academic Report'}</span>
+              </button>
+              {generating && (
+                <button
+                  type="button"
+                  onClick={() => abortRef.current?.abort()}
+                  className="inline-flex min-h-[42px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">

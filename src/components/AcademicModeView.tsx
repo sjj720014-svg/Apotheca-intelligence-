@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { AcademicStudyPack, GeminiModelMode } from '../types/apotheca.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
@@ -33,6 +34,13 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
   const [questionCount, setQuestionCount] = useState(5);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Interactive Quiz State
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
@@ -95,11 +103,16 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
       setError('Enter a pharmacology/medicinal chemistry topic or upload/paste lecture text.');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/academic/generate', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -124,8 +137,11 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
       setCardIndex(0);
       setCardFlipped(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Generation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Generation failed');
+      }
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   };
@@ -263,14 +279,26 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
             </label>
           </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#247BFA] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
-          >
-            <GraduationCap className="h-4 w-4" />
-            <span>{loading ? 'Synthesizing Study Pack...' : 'Generate Study Pack'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#247BFA] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+            >
+              <GraduationCap className="h-4 w-4" />
+              <span>{loading ? 'Synthesizing Study Pack...' : 'Generate Study Pack'}</span>
+            </button>
+            {loading && (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {error && (

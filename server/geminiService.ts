@@ -15,11 +15,46 @@ import type {
 } from '../src/types/apotheca.ts';
 import type { PubChemCompoundResult } from './scientificApis.ts';
 
+export const DEFAULT_GEMINI_MODEL: GeminiModelMode = 'gemini-3.1-flash-lite';
+export const APPROVED_TEXT_MODELS: readonly GeminiModelMode[] = [
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+];
+export const APPROVED_IMAGE_MODELS = [
+  'gemini-3.1-flash-lite-image',
+  'gemini-nano-banana-2.1',
+  'gemini-3-pro-image',
+] as const;
+export const APPROVED_VIDEO_MODEL = 'gemini-omni-1.2-flash';
+
+export function isGeminiConfigured(): boolean {
+  const key = process.env.GEMINI_API_KEY?.trim() ?? '';
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY' && key.length > 8);
+}
+
+interface ModelCooldownEntry {
+  until: number;
+  reason: string;
+  isPaidTierLimit: boolean;
+}
+
+const modelCooldowns = new Map<string, ModelCooldownEntry>();
+
+export function clearModelCooldown(model?: string): void {
+  if (model) {
+    modelCooldowns.delete(model);
+  } else {
+    modelCooldowns.clear();
+  }
+}
+
 export function getAiClient(timeoutMs = 42000): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Please configure your Gemini API key in Settings > Secrets.'
+      'GEMINI_API_KEY is not configured. Please select or configure your Gemini API key in Settings > Secrets.'
     );
   }
   return new GoogleGenAI({
@@ -64,23 +99,62 @@ function extractReadableErrorMessage(err: unknown): string {
   return raw;
 }
 
+export function isPaidTierOrLimitZeroError(err: unknown): boolean {
+  const msg = extractReadableErrorMessage(err);
+  return /limit:\s*0|free_tier|FreeTier|billing/i.test(msg);
+}
+
+export function isQuotaOrRateLimitError(err: unknown): boolean {
+  const msg = extractReadableErrorMessage(err);
+  return /RESOURCE_EXHAUSTED|429|quota|rate limit/i.test(msg);
+}
+
+export function isModelNotFoundError(err: unknown): boolean {
+  const msg = extractReadableErrorMessage(err);
+  return /NOT_FOUND|404|is not found for API version|not supported for generateContent/i.test(msg);
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string };
+  return e.name === 'AbortError' || /Request cancelled|aborted by user/i.test(e.message || '');
+}
+
 export function formatGeminiError(err: unknown, modelName?: string): string {
   const readable = extractReadableErrorMessage(err);
-  if (/RESOURCE_EXHAUSTED|429|quota/i.test(readable)) {
+  if (isAbortError(err)) {
+    return 'AI generation stopped by researcher.';
+  }
+  if (/GEMINI_API_KEY is not configured/i.test(readable)) {
+    return readable;
+  }
+  if (isModelNotFoundError(err)) {
+    return `Requested model${modelName ? ` (${modelName})` : ''} is unavailable or unsupported on the current API endpoint. Please switch to Fast Extraction (gemini-3.1-flash-lite) or Standard (gemini-4-hydrogen).`;
+  }
+  if (isPaidTierOrLimitZeroError(err)) {
+    return `Model${
+      modelName ? ` (${modelName})` : ''
+    } requires a paid billing-enabled Gemini API key on this tier. Select a billing-enabled API key in Settings > Secrets, or switch text workflows to Fast Extraction (gemini-3.1-flash-lite).`;
+  }
+  if (isQuotaOrRateLimitError(err)) {
     const alt =
       modelName === 'gemini-3.1-flash-lite'
         ? 'Standard (gemini-4-hydrogen)'
         : 'Fast Extraction (gemini-3.1-flash-lite)';
     return `API quota or rate limit reached${
       modelName ? ` for ${modelName}` : ''
-    }. Please retry shortly, switch to ${alt}, or attach a billing-enabled key in Settings > Secrets. (${readable})`;
+    }. Please retry shortly, switch to ${alt}, or select a billing-enabled key in Settings > Secrets.`;
   }
   if (/PERMISSION_DENIED|403|API_KEY_INVALID/i.test(readable)) {
     return `API authentication/permission error${
       modelName ? ` (${modelName})` : ''
     }. Verify GEMINI_API_KEY in Settings > Secrets. (${readable})`;
   }
-  if (/503|504|500|INTERNAL|Internal error|UNAVAILABLE|DEADLINE_EXCEEDED|Deadline expired|high demand|overloaded|timed out|AbortError/i.test(readable)) {
+  if (
+    /503|504|500|INTERNAL|Internal error|UNAVAILABLE|DEADLINE_EXCEEDED|Deadline expired|high demand|overloaded|timed out/i.test(
+      readable
+    )
+  ) {
     const alt =
       modelName === 'gemini-3.1-flash-lite'
         ? 'Standard (gemini-4-hydrogen)'
@@ -92,91 +166,242 @@ export function formatGeminiError(err: unknown, modelName?: string): string {
   return readable;
 }
 
-function isRetryableOrFallbackError(err: unknown): boolean {
+function isRetryableTransientError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  if (isQuotaOrRateLimitError(err) || isModelNotFoundError(err)) return false;
   const msg = extractReadableErrorMessage(err);
-  return /503|504|500|429|INTERNAL|Internal error|RESOURCE_EXHAUSTED|quota|UNAVAILABLE|DEADLINE_EXCEEDED|Deadline expired|high demand|overloaded|ECONNRESET|ETIMEDOUT|fetch failed|timed out|AbortError/i.test(
+  return /503|504|500|INTERNAL|Internal error|UNAVAILABLE|DEADLINE_EXCEEDED|Deadline expired|high demand|overloaded|ECONNRESET|ETIMEDOUT|fetch failed|timed out/i.test(
     msg
   );
 }
 
-async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+function isFallbackEligibleError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  if (/GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(extractReadableErrorMessage(err))) {
+    return false;
+  }
+  return (
+    isRetryableTransientError(err) ||
+    isQuotaOrRateLimitError(err) ||
+    isModelNotFoundError(err)
+  );
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const err = new Error('Request cancelled by user.');
+    err.name = 'AbortError';
+    throw err;
+  }
+}
+
+async function withGeminiRetry<T>(
+  fn: () => Promise<T>,
+  maxAttempts = 3,
+  signal?: AbortSignal
+): Promise<T> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    throwIfAborted(signal);
     try {
       return await fn();
     } catch (err) {
       lastError = err;
-      if (!isRetryableOrFallbackError(err) || attempt === maxAttempts) {
+      if (isAbortError(err) || !isRetryableTransientError(err) || attempt === maxAttempts) {
         throw err;
       }
-      const delayMs = attempt === 1 ? 800 : 1800;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const delayMs = attempt === 1 ? 650 : 1400;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, delayMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          const abortErr = new Error('Request cancelled by user.');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
     }
   }
   throw lastError;
 }
 
+export function getFallbackChain(modelMode: GeminiModelMode): GeminiModelMode[] {
+  if (modelMode === 'gemini-4-carbon') {
+    return ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  }
+  if (modelMode === 'gemini-4-neon') {
+    return ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  }
+  if (modelMode === 'gemini-4-hydrogen') {
+    return ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  }
+  return ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+}
+
+function markModelCooldown(model: string, err: unknown): void {
+  const msg = extractReadableErrorMessage(err);
+  if (isPaidTierOrLimitZeroError(err) || isModelNotFoundError(err)) {
+    modelCooldowns.set(model, {
+      until: Date.now() + 5 * 60 * 1000,
+      reason: msg,
+      isPaidTierLimit: isPaidTierOrLimitZeroError(err),
+    });
+  } else if (isQuotaOrRateLimitError(err)) {
+    modelCooldowns.set(model, {
+      until: Date.now() + 60 * 1000,
+      reason: msg,
+      isPaidTierLimit: false,
+    });
+  }
+}
+
 export async function runWithModelFallbackDetailed<T>(
   modelMode: GeminiModelMode,
-  exec: (activeModel: GeminiModelMode) => Promise<T>
-): Promise<{ result: T; modelUsed: GeminiModelMode; usedFallback: boolean }> {
-  const started = Date.now();
-  try {
-    const result = await withGeminiRetry(() => exec(modelMode), 2);
-    recordAiCall({
-      model: modelMode,
-      requestedModel: modelMode,
-      durationMs: Date.now() - started,
-      success: true,
-      usedFallback: false,
-    });
-    return { result, modelUsed: modelMode, usedFallback: false };
-  } catch (err) {
-    const primaryErrMsg = extractReadableErrorMessage(err);
-    recordAiCall({
-      model: modelMode,
-      requestedModel: modelMode,
-      durationMs: Date.now() - started,
-      success: false,
-      usedFallback: false,
-      error: primaryErrMsg,
-    });
-    if (isRetryableOrFallbackError(err)) {
-      const fallbackModel: GeminiModelMode =
-        modelMode === 'gemini-3.1-flash-lite' ? 'gemini-4-hydrogen' : 'gemini-3.1-flash-lite';
-      const fbStart = Date.now();
-      try {
-        const result = await withGeminiRetry(() => exec(fallbackModel), 2);
-        recordAiCall({
-          model: fallbackModel,
-          requestedModel: modelMode,
-          durationMs: Date.now() - fbStart,
-          success: true,
-          usedFallback: true,
-        });
-        return { result, modelUsed: fallbackModel, usedFallback: true };
-      } catch (fbErr) {
-        recordAiCall({
-          model: fallbackModel,
-          requestedModel: modelMode,
-          durationMs: Date.now() - fbStart,
-          success: false,
-          usedFallback: true,
-          error: extractReadableErrorMessage(fbErr),
-        });
-        throw fbErr;
+  exec: (activeModel: GeminiModelMode) => Promise<T>,
+  options: { skipCooldown?: boolean; recordCooldown?: boolean; signal?: AbortSignal } = {}
+): Promise<{ result: T; modelUsed: GeminiModelMode; usedFallback: boolean; fallbackReason?: string }> {
+  const chain = getFallbackChain(modelMode);
+  const now = Date.now();
+  const activeChain = options.skipCooldown
+    ? chain
+    : chain.filter((m, idx) => {
+        const cd = modelCooldowns.get(m);
+        if (!cd || cd.until <= now) return true;
+        // Keep last resort candidate even if cooled down so we always attempt at least one call
+        return idx === chain.length - 1 && chain.every((c) => (modelCooldowns.get(c)?.until ?? 0) > now);
+      });
+
+  const candidates = activeChain.length > 0 ? activeChain : [chain[chain.length - 1]];
+  let lastError: unknown;
+  let skippedReason: string | undefined;
+
+  if (candidates[0] !== modelMode) {
+    const cd = modelCooldowns.get(modelMode);
+    skippedReason = cd?.reason;
+  }
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    throwIfAborted(options.signal);
+    const started = Date.now();
+    const usedFallback = candidate !== modelMode || i > 0;
+    try {
+      const result = await withGeminiRetry(() => exec(candidate), 3, options.signal);
+      recordAiCall({
+        model: candidate,
+        requestedModel: modelMode,
+        durationMs: Date.now() - started,
+        success: true,
+        usedFallback,
+      });
+      return {
+        result,
+        modelUsed: candidate,
+        usedFallback,
+        fallbackReason: usedFallback ? skippedReason || extractReadableErrorMessage(lastError) : undefined,
+      };
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      lastError = err;
+      const errMsg = extractReadableErrorMessage(err);
+      if (options.recordCooldown !== false) {
+        markModelCooldown(candidate, err);
+      }
+      recordAiCall({
+        model: candidate,
+        requestedModel: modelMode,
+        durationMs: Date.now() - started,
+        success: false,
+        usedFallback,
+        error: errMsg,
+      });
+      if (!isFallbackEligibleError(err) || i === candidates.length - 1) {
+        throw err;
       }
     }
-    throw err;
   }
+  throw lastError;
 }
 
 export async function runWithModelFallback<T>(
   modelMode: GeminiModelMode,
-  exec: (activeModel: GeminiModelMode) => Promise<T>
+  exec: (activeModel: GeminiModelMode) => Promise<T>,
+  options: { skipCooldown?: boolean; signal?: AbortSignal } = {}
 ): Promise<T> {
-  const { result } = await runWithModelFallbackDetailed(modelMode, exec);
+  const { result } = await runWithModelFallbackDetailed(modelMode, exec, options);
   return result;
+}
+
+export function getAiProviderHealth(): {
+  geminiConfigured: boolean;
+  defaultModel: GeminiModelMode;
+  models: Array<{
+    modelId: string;
+    category: 'text' | 'image' | 'video';
+    status: 'available' | 'cooldown' | 'paid_tier_required' | 'unconfigured';
+    cooldownSecondsRemaining: number;
+    lastReason: string | null;
+    fallbackChain?: GeminiModelMode[];
+  }>;
+} {
+  const configured = isGeminiConfigured();
+  const now = Date.now();
+
+  const textStatuses = APPROVED_TEXT_MODELS.map((m) => {
+    const cd = modelCooldowns.get(m);
+    const activeCd = cd && cd.until > now ? cd : null;
+    const status: 'available' | 'cooldown' | 'paid_tier_required' | 'unconfigured' = !configured
+      ? 'unconfigured'
+      : activeCd
+        ? activeCd.isPaidTierLimit
+          ? 'paid_tier_required'
+          : 'cooldown'
+        : 'available';
+    return {
+      modelId: m,
+      category: 'text' as const,
+      status,
+      cooldownSecondsRemaining: activeCd ? Math.ceil((activeCd.until - now) / 1000) : 0,
+      lastReason: activeCd ? activeCd.reason : null,
+      fallbackChain: getFallbackChain(m),
+    };
+  });
+
+  const mediaModels: Array<{ id: string; category: 'image' | 'video' }> = [
+    ...APPROVED_IMAGE_MODELS.map((id) => ({ id, category: 'image' as const })),
+    { id: APPROVED_VIDEO_MODEL, category: 'video' as const },
+  ];
+
+  const mediaStatuses = mediaModels.map((entry) => {
+    const cd = modelCooldowns.get(entry.id);
+    const activeCd = cd && cd.until > now ? cd : null;
+    const status: 'available' | 'cooldown' | 'paid_tier_required' | 'unconfigured' = !configured
+      ? 'unconfigured'
+      : activeCd
+        ? activeCd.isPaidTierLimit
+          ? 'paid_tier_required'
+          : 'cooldown'
+        : 'available';
+    return {
+      modelId: entry.id,
+      category: entry.category,
+      status,
+      cooldownSecondsRemaining: activeCd ? Math.ceil((activeCd.until - now) / 1000) : 0,
+      lastReason: activeCd ? activeCd.reason : null,
+    };
+  });
+
+  return {
+    geminiConfigured: configured,
+    defaultModel: DEFAULT_GEMINI_MODEL,
+    models: [...textStatuses, ...mediaStatuses],
+  };
 }
 
 export function buildModelConfig(
@@ -188,6 +413,15 @@ export function buildModelConfig(
     systemInstruction,
     ...(extra ?? {}),
   };
+
+  if (modelMode.startsWith('gemini-4-')) {
+    // Gemini 4 models strictly prohibit legacy sampling parameters & thinkingBudget
+    delete config.temperature;
+    delete config.topP;
+    delete config.topK;
+    delete config.candidateCount;
+    delete config.thinkingBudget;
+  }
 
   if (modelMode === 'gemini-4-carbon') {
     config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
@@ -231,7 +465,7 @@ export function parseJsonSafely<T>(
 
 export async function identifyResearchEntities(
   query: string,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<{
   medication: string;
   disease: string;
@@ -303,7 +537,7 @@ export async function analyzeEvidenceComparison(
   query: string,
   pubmedStudies: PubMedStudy[],
   sourcesStatus: SourceStatus[],
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<EvidenceComparisonResult> {
   if (pubmedStudies.length === 0) {
     return {
@@ -543,7 +777,7 @@ export async function analyzeDrugStructureAndSAR(
   pubchem: PubChemCompoundResult,
   fdaLabel: RegulatoryAndSafetyData['fdaLabelHighlights'],
   pubmedStudies: PubMedStudy[],
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<DrugStructureData> {
   if (!pubchem.found) {
     return {
@@ -775,7 +1009,8 @@ Provide detailed medicinal chemistry explanations covering:
 export async function fetchGroundedGuidelinesAndUpdates(
   medication: string,
   disease: string,
-  query: string
+  query: string,
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<{
   executiveSummary: string;
   updates: Array<{
@@ -810,17 +1045,51 @@ Respond ONLY with valid JSON matching this exact structure (no extra commentary 
   ]
 }`;
 
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-          systemInstruction:
-            'You are a regulatory affairs and clinical pharmacology analyst. Output valid JSON only, citing real verified updates from Google Search results.',
-        },
-      })
-    );
+    let response;
+    let modelUsed: GeminiModelMode = modelMode;
+    let usedFallback = false;
+    let searchFallbackNote: string | null = null;
+
+    try {
+      const grounded = await runWithModelFallbackDetailed(
+        modelMode,
+        (activeModel) =>
+          ai.models.generateContent({
+            model: activeModel,
+            contents: prompt,
+            config: buildModelConfig(
+              activeModel,
+              'You are a regulatory affairs and clinical pharmacology analyst. Output valid JSON only, citing real verified updates from Google Search results.',
+              { tools: [{ googleSearch: {} }] }
+            ),
+          }),
+        { recordCooldown: false }
+      );
+      response = grounded.result;
+      modelUsed = grounded.modelUsed;
+      usedFallback = grounded.usedFallback;
+    } catch (searchErr) {
+      if (isAbortError(searchErr) || /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(extractReadableErrorMessage(searchErr))) {
+        throw searchErr;
+      }
+      searchFallbackNote = 'Google Search grounding unavailable on current tier; synthesized without live web search tool.';
+      const ungrounded = await runWithModelFallbackDetailed(
+        modelMode,
+        (activeModel) =>
+          ai.models.generateContent({
+            model: activeModel,
+            contents: `${prompt}\n\nNote: Live web search tool is unavailable on this tier; provide an accurate pharmacological synthesis and omit external URLs unless certain.`,
+            config: buildModelConfig(
+              activeModel,
+              'You are a regulatory affairs and clinical pharmacology analyst. Output valid JSON only.',
+              { responseMimeType: 'application/json' }
+            ),
+          })
+      );
+      response = ungrounded.result;
+      modelUsed = ungrounded.modelUsed;
+      usedFallback = true;
+    }
 
     const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
     const groundingSources: Array<{ title: string; url: string }> = [];
@@ -843,7 +1112,7 @@ Respond ONLY with valid JSON matching this exact structure (no extra commentary 
         summary: string;
         url: string;
       }>;
-    }>(response.text, {});
+    }>(response.text, {}, 'grounded_guidelines');
 
     let cleanSummary = parsed.executiveSummary?.trim() || '';
     if (!cleanSummary && response.text) {
@@ -865,8 +1134,13 @@ Respond ONLY with valid JSON matching this exact structure (no extra commentary 
       groundingSources,
       status: {
         source: 'Google Search Grounding (EMA/Guidelines)',
-        status: 'ok',
+        status: searchFallbackNote ? 'unavailable' : 'ok',
         count: groundingSources.length,
+        message: searchFallbackNote
+          ? `Model: ${modelUsed} (${searchFallbackNote})`
+          : usedFallback
+            ? `Completed via fallback (${modelUsed})`
+            : `Model: ${modelUsed}`,
         checkedAt,
       },
     };
@@ -880,7 +1154,7 @@ Respond ONLY with valid JSON matching this exact structure (no extra commentary 
         source: 'Google Search Grounding (EMA/Guidelines)',
         status: 'error',
         count: 0,
-        message: formatGeminiError(err, 'gemini-4-hydrogen'),
+        message: formatGeminiError(err, modelMode),
         checkedAt,
       },
     };
@@ -918,7 +1192,7 @@ For each item (matched by exact url), explain:
 2. scientificSignificance: Clinical/pharmacological significance (High/Moderate/Informational and why).
 3. updatedSummary: A concise 2-sentence updated research takeaway.`;
 
-  const response = await runWithModelFallback('gemini-4-hydrogen', (activeModel) =>
+  const response = await runWithModelFallback(DEFAULT_GEMINI_MODEL, (activeModel) =>
     ai.models.generateContent({
       model: activeModel,
       contents: prompt,
@@ -953,7 +1227,7 @@ export async function generateAcademicReport(
   moleculeSnapshotDataUrl?: string | null
 ): Promise<GeneratedReport> {
   const ai = getAiClient();
-  const modelMode = config.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = config.modelMode ?? DEFAULT_GEMINI_MODEL;
 
   const verifiedRefs = [
     ...project.data.evidenceComparison.studies.map((s, idx) => ({
@@ -1215,19 +1489,7 @@ Produce ALL 16 academic sections with rigorous scientific prose and inline numer
   };
 }
 
-export async function runPharmacologyChat(
-  project: ResearchProject | null,
-  history: ChatMessage[],
-  userMessage: string,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
-): Promise<{
-  text: string;
-  groundingSources: Array<{ title: string; url: string }>;
-  modelUsed: GeminiModelMode;
-  usedFallback: boolean;
-}> {
-  const ai = getAiClient();
-
+function buildPharmacologySystemInstruction(project: ResearchProject | null): string {
   const contextBlock = project
     ? `Active Research Project Context:
 - Medication: ${project.medication} (${project.drugClass})
@@ -1252,36 +1514,70 @@ ${project.data.evidenceComparison.studies
       }, Clinical Trials: ${project.data.regulatoryAndSafety.clinicalTrials.length}`
     : 'No active research project selected. Provide evidence-based pharmaceutical intelligence grounded in clinical pharmacology and search results.';
 
-  const systemInstruction = `You are Apotheca AI, an expert clinical pharmacology, medicinal chemistry, and evidence-based medicine research assistant.
+  return `You are Apotheca AI, an expert clinical pharmacology, medicinal chemistry, and evidence-based medicine research assistant.
 ${contextBlock}
 
 Rules:
 - Cite exact PMIDs, NCT IDs, or PubChem CIDs from context when referencing retrieved data.
 - Never fabricate studies, DOIs, or molecular properties.
 - Distinguish established clinical facts from preliminary findings.`;
+}
 
+export async function runPharmacologyChat(
+  project: ResearchProject | null,
+  history: ChatMessage[],
+  userMessage: string,
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL,
+  options: { signal?: AbortSignal } = {}
+): Promise<{
+  text: string;
+  groundingSources: Array<{ title: string; url: string }>;
+  modelUsed: GeminiModelMode;
+  usedFallback: boolean;
+}> {
+  const ai = getAiClient();
+  const systemInstruction = buildPharmacologySystemInstruction(project);
   const chatHistory = history.slice(-12).map((m) => ({
     role: m.role,
     parts: [{ text: m.text }],
   }));
 
-  const {
-    result: response,
-    modelUsed,
-    usedFallback,
-  } = await runWithModelFallbackDetailed(modelMode, (activeModel) => {
-    const chatConfig = buildModelConfig(
-      activeModel,
-      systemInstruction,
-      activeModel === 'gemini-4-hydrogen' ? { tools: [{ googleSearch: {} }] } : undefined
+  const runChatWithTools = async (enableSearch: boolean) =>
+    runWithModelFallbackDetailed(
+      modelMode,
+      (activeModel) => {
+        const chatConfig = buildModelConfig(
+          activeModel,
+          systemInstruction,
+          enableSearch ? { tools: [{ googleSearch: {} }] } : undefined
+        );
+        const chat = ai.chats.create({
+          model: activeModel,
+          history: chatHistory,
+          config: chatConfig,
+        });
+        return chat.sendMessage({ message: userMessage });
+      },
+      { signal: options.signal, recordCooldown: !enableSearch }
     );
-    const chat = ai.chats.create({
-      model: activeModel,
-      history: chatHistory,
-      config: chatConfig,
-    });
-    return chat.sendMessage({ message: userMessage });
-  });
+
+  let chatResult;
+  try {
+    chatResult = await runChatWithTools(true);
+  } catch (searchErr) {
+    if (
+      isAbortError(searchErr) ||
+      /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(
+        extractReadableErrorMessage(searchErr)
+      )
+    ) {
+      throw searchErr;
+    }
+    chatResult = await runChatWithTools(false);
+  }
+
+  const { result: response, modelUsed, usedFallback } = chatResult;
+
   const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
   const groundingSources: Array<{ title: string; url: string }> = [];
   for (const ch of chunks) {
@@ -1299,80 +1595,365 @@ Rules:
   };
 }
 
+export async function runPharmacologyChatStream(
+  project: ResearchProject | null,
+  history: ChatMessage[],
+  userMessage: string,
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL,
+  onDelta: (delta: string) => void,
+  options: { signal?: AbortSignal } = {}
+): Promise<{
+  text: string;
+  groundingSources: Array<{ title: string; url: string }>;
+  modelUsed: GeminiModelMode;
+  usedFallback: boolean;
+  aborted: boolean;
+}> {
+  const ai = getAiClient();
+  const systemInstruction = buildPharmacologySystemInstruction(project);
+  const chatHistory = history.slice(-12).map((m) => ({
+    role: m.role,
+    parts: [{ text: m.text }],
+  }));
+
+  const chain = getFallbackChain(modelMode);
+  const now = Date.now();
+  const activeChain = chain.filter((m, idx) => {
+    const cd = modelCooldowns.get(m);
+    if (!cd || cd.until <= now) return true;
+    return idx === chain.length - 1 && chain.every((c) => (modelCooldowns.get(c)?.until ?? 0) > now);
+  });
+  const candidates = activeChain.length > 0 ? activeChain : [chain[chain.length - 1]];
+
+  const attemptSingleStream = async (candidate: GeminiModelMode, enableSearch: boolean, usedFallback: boolean) => {
+    const started = Date.now();
+    let fullText = '';
+    const groundingSources: Array<{ title: string; url: string }> = [];
+    const seenUrls = new Set<string>();
+
+    try {
+      throwIfAborted(options.signal);
+      const chatConfig = buildModelConfig(
+        candidate,
+        systemInstruction,
+        enableSearch ? { tools: [{ googleSearch: {} }] } : undefined
+      );
+      const chat = ai.chats.create({
+        model: candidate,
+        history: chatHistory,
+        config: chatConfig,
+      });
+      const stream = await chat.sendMessageStream({ message: userMessage });
+      for await (const chunk of stream) {
+        if (options.signal?.aborted) {
+          recordAiCall({
+            model: candidate,
+            requestedModel: modelMode,
+            durationMs: Date.now() - started,
+            success: true,
+            usedFallback,
+          });
+          return {
+            text: fullText || 'Generation stopped.',
+            groundingSources,
+            modelUsed: candidate,
+            usedFallback,
+            aborted: true,
+          };
+        }
+        const delta = chunk.text ?? '';
+        if (delta) {
+          fullText += delta;
+          onDelta(delta);
+        }
+        const chunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+        for (const ch of chunks) {
+          const web = (ch as { web?: { uri?: string; title?: string } }).web;
+          if (web?.uri && !seenUrls.has(web.uri)) {
+            seenUrls.add(web.uri);
+            groundingSources.push({ title: web.title || web.uri, url: web.uri });
+          }
+        }
+      }
+
+      recordAiCall({
+        model: candidate,
+        requestedModel: modelMode,
+        durationMs: Date.now() - started,
+        success: true,
+        usedFallback,
+      });
+
+      return {
+        text: fullText || 'No response generated.',
+        groundingSources,
+        modelUsed: candidate,
+        usedFallback,
+        aborted: false,
+      };
+    } catch (err) {
+      if (isAbortError(err) || options.signal?.aborted) {
+        return {
+          text: fullText || 'Generation stopped.',
+          groundingSources,
+          modelUsed: candidate,
+          usedFallback,
+          aborted: true,
+        };
+      }
+      if (!enableSearch) {
+        markModelCooldown(candidate, err);
+      }
+      recordAiCall({
+        model: candidate,
+        requestedModel: modelMode,
+        durationMs: Date.now() - started,
+        success: false,
+        usedFallback,
+        error: extractReadableErrorMessage(err),
+      });
+      throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
+        partialTextLength: fullText.length,
+      });
+    }
+  };
+
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const usedFallback = candidate !== modelMode || i > 0;
+
+    try {
+      return await attemptSingleStream(candidate, true, usedFallback);
+    } catch (searchErr) {
+      const partialLen = (searchErr as { partialTextLength?: number })?.partialTextLength ?? 0;
+      if (
+        partialLen > 0 ||
+        isAbortError(searchErr) ||
+        /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(
+          extractReadableErrorMessage(searchErr)
+        )
+      ) {
+        throw searchErr;
+      }
+
+      // Retry without Google Search grounding on the same candidate before falling back to next model
+      try {
+        return await attemptSingleStream(candidate, false, usedFallback);
+      } catch (err) {
+        lastError = err;
+        const partialAfterRetry = (err as { partialTextLength?: number })?.partialTextLength ?? 0;
+        if (partialAfterRetry > 0 || !isFallbackEligibleError(err) || i === candidates.length - 1) {
+          throw err;
+        }
+      }
+    }
+  }
+  throw lastError;
+}
+
+export async function verifyGeminiProvider(
+  targetModel: GeminiModelMode = DEFAULT_GEMINI_MODEL
+): Promise<{
+  ok: boolean;
+  geminiConfigured: boolean;
+  requestedModel: GeminiModelMode;
+  modelUsed: GeminiModelMode | null;
+  usedFallback: boolean;
+  latencyMs: number;
+  message: string;
+}> {
+  const configured = isGeminiConfigured();
+  if (!configured) {
+    return {
+      ok: false,
+      geminiConfigured: false,
+      requestedModel: targetModel,
+      modelUsed: null,
+      usedFallback: false,
+      latencyMs: 0,
+      message: 'GEMINI_API_KEY is not configured in server secrets.',
+    };
+  }
+  const started = Date.now();
+  clearModelCooldown(targetModel);
+  try {
+    const ai = getAiClient(15000);
+    const { result, modelUsed, usedFallback } = await runWithModelFallbackDetailed(
+      targetModel,
+      (activeModel) =>
+        ai.models.generateContent({
+          model: activeModel,
+          contents: 'Reply strictly with JSON: {"status":"ok"}',
+          config: buildModelConfig(activeModel, 'Respond strictly in JSON.', {
+            responseMimeType: 'application/json',
+          }),
+        }),
+      { skipCooldown: true }
+    );
+    const parsed = parseJsonSafely<{ status?: string }>(result.text, {}, 'provider_verify');
+    return {
+      ok: parsed.status === 'ok' || Boolean(result.text),
+      geminiConfigured: true,
+      requestedModel: targetModel,
+      modelUsed,
+      usedFallback,
+      latencyMs: Date.now() - started,
+      message: usedFallback
+        ? `Primary model ${targetModel} unavailable on current tier; verified live via ${modelUsed}.`
+        : `Verified live response from ${modelUsed}.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      geminiConfigured: true,
+      requestedModel: targetModel,
+      modelUsed: null,
+      usedFallback: false,
+      latencyMs: Date.now() - started,
+      message: formatGeminiError(err, targetModel),
+    };
+  }
+}
+
 export async function generateScientificImage(
   prompt: string,
   imageSize: '1K' | '2K' | '4K' = '1K',
   aspectRatio: '16:9' | '4:3' | '1:1' = '16:9'
-): Promise<{ imageUrl: string; caption: string }> {
-  const ai = getAiClient();
-  const response = await withGeminiRetry(() =>
-    ai.models.generateContent({
-      model: 'gemini-3-pro-image-preview',
-      contents: {
-        parts: [
-          {
-            text: `High-precision scientific medical textbook illustration: ${prompt}. Clean clinical lighting, crisp anatomical and pharmacological clarity, zero decorative clutter.`,
-          },
-        ],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio,
-          imageSize,
-        },
-      },
-    })
-  );
+): Promise<{ imageUrl: string; caption: string; modelUsed: string }> {
+  const ai = getAiClient(60000);
+  const candidates: readonly string[] =
+    imageSize === '2K' || imageSize === '4K'
+      ? ['gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-lite-image']
+      : ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-3-pro-image'];
 
-  let imageUrl = '';
-  let caption = '';
-  for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-    if (part.inlineData?.data) {
-      const mime = part.inlineData.mimeType ?? 'image/png';
-      imageUrl = `data:${mime};base64,${part.inlineData.data}`;
-    } else if (part.text) {
-      caption += part.text;
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const started = Date.now();
+    try {
+      const imageConfig: Record<string, string> = { aspectRatio };
+      if (model === 'gemini-nano-banana-2.1' || model === 'gemini-3-pro-image') {
+        imageConfig.imageSize = imageSize;
+      }
+
+      const response = await withGeminiRetry(
+        () =>
+          ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                {
+                  text: `High-precision scientific medical textbook illustration: ${prompt}. Clean clinical lighting, crisp anatomical and pharmacological clarity, zero decorative clutter.`,
+                },
+              ],
+            },
+            config: {
+              imageConfig,
+            },
+          }),
+        2
+      );
+
+      let imageUrl = '';
+      let caption = '';
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          const mime = part.inlineData.mimeType ?? 'image/png';
+          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+        } else if (part.text) {
+          caption += part.text;
+        }
+      }
+
+      if (!imageUrl) {
+        throw new Error(`Image model (${model}) returned no image data.`);
+      }
+
+      recordAiCall({
+        model,
+        requestedModel: candidates[0],
+        durationMs: Date.now() - started,
+        success: true,
+        usedFallback: i > 0,
+      });
+      return { imageUrl, caption, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+      markModelCooldown(model, err);
+      recordAiCall({
+        model,
+        requestedModel: candidates[0],
+        durationMs: Date.now() - started,
+        success: false,
+        usedFallback: i > 0,
+        error: extractReadableErrorMessage(err),
+      });
+      if (!isFallbackEligibleError(err) || i === candidates.length - 1) {
+        throw err;
+      }
     }
   }
-
-  if (!imageUrl) {
-    throw new Error('Image model returned no image data.');
-  }
-  return { imageUrl, caption };
+  throw lastError;
 }
 
 export async function generateMechanismVideo(
   prompt: string,
   aspectRatio: '16:9' | '9:16' = '16:9'
-): Promise<{ videoDataUrl: string; mimeType: string }> {
-  const ai = getAiClient();
-  const interaction = await withGeminiRetry(
-    () =>
-      ai.interactions.create(
-        {
-          model: 'gemini-omni-1.2-flash',
-          input: `Scientific pharmaceutical mechanism animation: ${prompt}. Clean studio laboratory aesthetic, smooth molecular motion, high clarity.`,
-          background: false,
-          store: false,
-          stream: false,
-          response_format: {
-            type: 'video',
-            aspect_ratio: aspectRatio,
-            duration: '6s',
+): Promise<{ videoDataUrl: string; mimeType: string; modelUsed: string }> {
+  const ai = getAiClient(300000);
+  const started = Date.now();
+  try {
+    const interaction = await withGeminiRetry(
+      () =>
+        ai.interactions.create(
+          {
+            model: APPROVED_VIDEO_MODEL,
+            input: `Scientific pharmaceutical mechanism animation: ${prompt}. Clean studio laboratory aesthetic, smooth molecular motion, high clarity.`,
+            background: false,
+            store: false,
+            stream: false,
+            response_format: {
+              type: 'video',
+              aspect_ratio: aspectRatio,
+              duration: '6s',
+            },
           },
-        },
-        { timeout: 300000 }
-      ),
-    2
-  );
+          { timeout: 300000 }
+        ),
+      2
+    );
 
-  const videoPart = interaction.output_video;
-  if (!videoPart || !videoPart.data) {
-    throw new Error('Video generation completed without video payload.');
+    const videoPart = interaction.output_video;
+    if (!videoPart || (!videoPart.data && !videoPart.uri)) {
+      throw new Error('Video generation completed without video payload.');
+    }
+    const mimeType = videoPart.mime_type || 'video/mp4';
+    const videoDataUrl = videoPart.data
+      ? `data:${mimeType};base64,${videoPart.data}`
+      : String(videoPart.uri);
+    recordAiCall({
+      model: APPROVED_VIDEO_MODEL,
+      requestedModel: APPROVED_VIDEO_MODEL,
+      durationMs: Date.now() - started,
+      success: true,
+      usedFallback: false,
+    });
+    return {
+      videoDataUrl,
+      mimeType,
+      modelUsed: APPROVED_VIDEO_MODEL,
+    };
+  } catch (err) {
+    markModelCooldown(APPROVED_VIDEO_MODEL, err);
+    recordAiCall({
+      model: APPROVED_VIDEO_MODEL,
+      requestedModel: APPROVED_VIDEO_MODEL,
+      durationMs: Date.now() - started,
+      success: false,
+      usedFallback: false,
+      error: extractReadableErrorMessage(err),
+    });
+    throw err;
   }
-  const mimeType = videoPart.mime_type || 'video/mp4';
-  return {
-    videoDataUrl: `data:${mimeType};base64,${videoPart.data}`,
-    mimeType,
-  };
 }

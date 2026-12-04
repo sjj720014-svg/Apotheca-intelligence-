@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { GitFork, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { GitFork, RefreshCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   GeminiModelMode,
   KnowledgeGraphData,
@@ -47,16 +47,28 @@ export function KnowledgeGraphView({
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const graph = project?.data.knowledgeGraph ?? null;
 
   const handleRebuildGraph = async () => {
     if (!project) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/knowledge-graph/build', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -68,8 +80,11 @@ export function KnowledgeGraphView({
       onGraphUpdated(json.knowledgeGraph);
       setSelectedNodeId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to build graph');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Failed to build graph');
+      }
     } finally {
+      abortRef.current = null;
       setLoading(false);
     }
   };
@@ -185,6 +200,16 @@ export function KnowledgeGraphView({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{graph ? 'Rebuild Graph' : 'Generate Knowledge Graph'}</span>
           </button>
+          {loading && (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Cancel</span>
+            </button>
+          )}
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -17,6 +17,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   ConfidenceClassification,
@@ -203,6 +204,13 @@ export function DiseaseDiscoveryCenterView({
 
   const [reportGenerating, setReportGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const loadSavedDiscovery = useCallback(async () => {
     try {
@@ -237,11 +245,16 @@ export function DiseaseDiscoveryCenterView({
     const wf = override?.workflow ?? specializedWorkflow;
     if (!name) return;
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setDiseaseLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/disease/analyze', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -260,8 +273,11 @@ export function DiseaseDiscoveryCenterView({
       setSelectedPathwayEdge(null);
       await loadSavedDiscovery();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Disease analysis failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Disease analysis failed');
+      }
     } finally {
+      abortRef.current = null;
       setDiseaseLoading(false);
     }
   };
@@ -269,12 +285,17 @@ export function DiseaseDiscoveryCenterView({
   const handleAnalyzeCandidate = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!candidateInput.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setCandidateLoading(true);
     setError(null);
     setStructureImgFailed(false);
     try {
       const res = await fetch('/api/discovery/candidate', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -291,8 +312,11 @@ export function DiseaseDiscoveryCenterView({
       setCandidateProfile(json.candidate as DrugDiscoveryCandidateProfile);
       await loadSavedDiscovery();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Candidate evaluation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Candidate evaluation failed');
+      }
     } finally {
+      abortRef.current = null;
       setCandidateLoading(false);
     }
   };
@@ -300,11 +324,16 @@ export function DiseaseDiscoveryCenterView({
   const handleAnalyzeRepurposing = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!repurposingQuery.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setRepurposingLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/discovery/repurposing', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -320,8 +349,11 @@ export function DiseaseDiscoveryCenterView({
       setRepurposingResult(json.analysis as DrugRepurposingAnalysis);
       await loadSavedDiscovery();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Repurposing analysis failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Repurposing analysis failed');
+      }
     } finally {
+      abortRef.current = null;
       setRepurposingLoading(false);
     }
   };
@@ -329,11 +361,16 @@ export function DiseaseDiscoveryCenterView({
   const handleGenerateHypotheses = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!hypothesisTopic.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setHypothesisLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/hypothesis/generate', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -348,8 +385,11 @@ export function DiseaseDiscoveryCenterView({
       setHypothesisResult(json.result as HypothesisGenerationResult);
       await loadSavedDiscovery();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Hypothesis generation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Hypothesis generation failed');
+      }
     } finally {
+      abortRef.current = null;
       setHypothesisLoading(false);
     }
   };
@@ -360,11 +400,16 @@ export function DiseaseDiscoveryCenterView({
     payload: unknown,
     savedId?: string
   ) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setReportGenerating(true);
     setError(null);
     try {
       const res = await fetch('/api/reports/generate-discovery', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -392,8 +437,11 @@ export function DiseaseDiscoveryCenterView({
       onReportGenerated(rep);
       onOpenReport(rep);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unified report generation failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Unified report generation failed');
+      }
     } finally {
+      abortRef.current = null;
       setReportGenerating(false);
     }
   };
@@ -665,15 +713,25 @@ export function DiseaseDiscoveryCenterView({
                 </select>
               </div>
 
-              <div className="flex items-end md:col-span-2">
+              <div className="flex items-end gap-1.5 md:col-span-2">
                 <button
                   type="submit"
                   disabled={diseaseLoading}
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
+                  className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
                 >
                   <Search className="h-3.5 w-3.5" />
                   <span>{diseaseLoading ? 'Analyzing...' : 'Analyze Disease'}</span>
                 </button>
+                {diseaseLoading && (
+                  <button
+                    type="button"
+                    aria-label="Cancel disease analysis"
+                    onClick={() => abortRef.current?.abort()}
+                    className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-2.5 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1477,15 +1535,25 @@ export function DiseaseDiscoveryCenterView({
                 </select>
               </div>
 
-              <div className="flex items-end md:col-span-2">
+              <div className="flex items-end gap-1.5 md:col-span-2">
                 <button
                   type="submit"
                   disabled={candidateLoading}
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+                  className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
                 >
                   <FlaskConical className="h-3.5 w-3.5" />
                   <span>{candidateLoading ? 'Evaluating...' : 'Evaluate Candidate'}</span>
                 </button>
+                {candidateLoading && (
+                  <button
+                    type="button"
+                    aria-label="Cancel candidate evaluation"
+                    onClick={() => abortRef.current?.abort()}
+                    className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-2.5 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </form>
@@ -1813,15 +1881,25 @@ export function DiseaseDiscoveryCenterView({
                   className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
                 />
               </div>
-              <div className="flex items-end md:col-span-2">
+              <div className="flex items-end gap-1.5 md:col-span-2">
                 <button
                   type="submit"
                   disabled={repurposingLoading}
-                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+                  className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
                 >
                   <Repeat className="h-3.5 w-3.5" />
                   <span>{repurposingLoading ? 'Screening...' : 'Find Opportunities'}</span>
                 </button>
+                {repurposingLoading && (
+                  <button
+                    type="button"
+                    aria-label="Cancel repurposing analysis"
+                    onClick={() => abortRef.current?.abort()}
+                    className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-2.5 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </form>
@@ -1966,14 +2044,26 @@ export function DiseaseDiscoveryCenterView({
                 placeholder="e.g. Microglial NLRP3 inflammasome inhibition in early Alzheimer's disease"
                 className="min-h-[42px] flex-1 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
               />
-              <button
-                type="submit"
-                disabled={hypothesisLoading}
-                className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
-              >
-                <Lightbulb className="h-3.5 w-3.5" />
-                <span>{hypothesisLoading ? 'Synthesizing...' : 'Generate Hypotheses'}</span>
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={hypothesisLoading}
+                  className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+                >
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  <span>{hypothesisLoading ? 'Synthesizing...' : 'Generate Hypotheses'}</span>
+                </button>
+                {hypothesisLoading && (
+                  <button
+                    type="button"
+                    aria-label="Cancel hypothesis generation"
+                    onClick={() => abortRef.current?.abort()}
+                    className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </form>
 

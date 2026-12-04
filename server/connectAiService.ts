@@ -6,11 +6,24 @@ import type {
   ConnectNotification,
   GeminiModelMode,
 } from '../src/types/apotheca.ts';
-import { getAiClient } from './geminiService.ts';
+import {
+  buildModelConfig,
+  DEFAULT_GEMINI_MODEL,
+  getAiClient,
+  parseJsonSafely,
+  runWithModelFallbackDetailed,
+} from './geminiService.ts';
 
-function pickAssistModel(mode?: GeminiModelMode): string {
-  if (mode === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite-preview';
-  return 'gemini-4-hydrogen';
+function pickAssistModel(mode?: GeminiModelMode): GeminiModelMode {
+  if (
+    mode === 'gemini-3.1-flash-lite' ||
+    mode === 'gemini-4-hydrogen' ||
+    mode === 'gemini-4-neon' ||
+    mode === 'gemini-4-carbon'
+  ) {
+    return mode;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 export async function runConnectAiAssist(params: {
@@ -65,11 +78,14 @@ export async function runConnectAiAssist(params: {
   }
 
   const ai = getAiClient(40000);
-  const model = pickAssistModel(params.modelMode);
+  const requestedModel = pickAssistModel(params.modelMode);
 
-  const response = await ai.models.generateContent({
-    model,
-    contents: `${instruction}
+  const { result: response, modelUsed, usedFallback } = await runWithModelFallbackDetailed(
+    requestedModel,
+    (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: `${instruction}
 
 ${params.promptText ? `USER REQUEST / FOCUS:\n${params.promptText}\n` : ''}
 ${params.attachmentSummaryText ? `ATTACHMENT CONTEXT:\n${params.attachmentSummaryText}\n` : ''}
@@ -77,57 +93,63 @@ ${transcript ? `CONVERSATION TRANSCRIPT:\n${transcript}\n` : ''}
 ${notifSummaryInput ? `NOTIFICATIONS:\n${notifSummaryInput}\n` : ''}
 
 Respond strictly in JSON matching the requested schema. Never fabricate users, PMIDs, DOIs, or study results not present in the provided input.`,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          title: { type: Type.STRING },
-          summary: { type: Type.STRING },
-          bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-          extractedTasks: {
-            type: Type.ARRAY,
-            items: {
+        config: buildModelConfig(
+          activeModel,
+          'You are Apotheca Connect AI, a clinical and scientific collaboration assistant. Strictly base answers on the provided transcript and notification records.',
+          {
+            responseMimeType: 'application/json',
+            responseSchema: {
               type: Type.OBJECT,
               properties: {
-                task: { type: Type.STRING },
-                owner: { type: Type.STRING },
-                priority: { type: Type.STRING },
+                title: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                extractedTasks: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      task: { type: Type.STRING },
+                      owner: { type: Type.STRING },
+                      priority: { type: Type.STRING },
+                    },
+                    required: ['task', 'priority'],
+                  },
+                },
+                organizedReferences: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      citation: { type: Type.STRING },
+                      context: { type: Type.STRING },
+                      url: { type: Type.STRING },
+                    },
+                    required: ['citation', 'context'],
+                  },
+                },
+                matchedMessageIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                draftText: { type: Type.STRING },
               },
-              required: ['task', 'priority'],
+              required: ['title', 'summary', 'bullets'],
             },
-          },
-          organizedReferences: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                citation: { type: Type.STRING },
-                context: { type: Type.STRING },
-                url: { type: Type.STRING },
-              },
-              required: ['citation', 'context'],
-            },
-          },
-          matchedMessageIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-          draftText: { type: Type.STRING },
-        },
-        required: ['title', 'summary', 'bullets'],
-      },
-    },
-  });
+          }
+        ),
+      })
+  );
 
   const rawText = response.text || '{}';
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = JSON.parse(rawText) as Record<string, unknown>;
-  } catch {
-    parsed = {
+  const parsed = parseJsonSafely<Record<string, unknown>>(
+    rawText,
+    {
       title: 'Apotheca Connect AI Assist',
       summary: rawText.slice(0, 1000),
       bullets: [],
-    };
-  }
+    },
+    'connect_ai_assist'
+  );
+
+  const modelTag = usedFallback ? `${modelUsed} (fallback)` : modelUsed;
 
   return {
     action,
@@ -156,7 +178,7 @@ Respond strictly in JSON matching the requested schema. Never fabricate users, P
     requiresUserReview: action === 'draft_message',
     disclaimer:
       action === 'draft_message'
-        ? 'AI Draft — Review carefully before sending. Apotheca Connect never auto-sends messages without your explicit action.'
-        : 'Generated strictly from your verified Apotheca Connect conversation and notification records.',
+        ? `AI Draft (${modelTag}) — Review carefully before sending. Apotheca Connect never auto-sends messages without your explicit action.`
+        : `Generated strictly from your verified Apotheca Connect records (${modelTag}).`,
   };
 }

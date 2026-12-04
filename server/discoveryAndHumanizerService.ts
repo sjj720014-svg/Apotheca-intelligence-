@@ -1,11 +1,14 @@
+import crypto from 'node:crypto';
 import { Type } from '@google/genai';
 import {
+  DEFAULT_GEMINI_MODEL,
   buildModelConfig,
   getAiClient,
   parseJsonSafely,
   runWithModelFallback,
 } from './geminiService.ts';
 import { runAiResearchCritic } from './advancedIntelligence.ts';
+import { splitParagraphsPreservingStructure } from '../src/utils/revisionReview.ts';
 import {
   fetchChEMBLCompound,
   fetchOpenFdaData,
@@ -70,7 +73,7 @@ export async function runDiseaseIntelligencePipeline(params: {
   specializedWorkflow?: SpecializedResearchWorkflow;
   modelMode?: GeminiModelMode;
 }): Promise<DiseaseIntelligenceProfile> {
-  const modelMode = params.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.modelMode ?? DEFAULT_GEMINI_MODEL;
   const workflow = inferSpecializedWorkflow(params.category, params.specializedWorkflow);
   const query = params.diseaseName.trim();
 
@@ -384,7 +387,7 @@ Mandatory Scientific Rules:
     }>,
   };
 
-  const parsed = parseJsonSafely(response.text, fallback);
+  const parsed = parseJsonSafely(response.text, fallback, 'disease_intelligence');
   const validLevels = new Set([
     'gene',
     'protein',
@@ -521,7 +524,7 @@ export async function runDrugDiscoveryPipeline(params: {
   targetContext?: string;
   modelMode?: GeminiModelMode;
 }): Promise<DrugDiscoveryCandidateProfile> {
-  const modelMode = params.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.modelMode ?? DEFAULT_GEMINI_MODEL;
   const query = params.query.trim();
   const pdbQuery = params.targetContext?.trim() || query;
 
@@ -727,7 +730,7 @@ Rules:
     potentialToxicityConcerns: fdaRes.labelHighlights?.warningsAndPrecautions || 'Preclinical toxicity assays required.',
     researchLimitations: 'In silico or early discovery evaluations require wet-lab assay and clinical validation.',
     recommendedNextQuestions: ['Validate target binding IC50/Ki in biochemical assays.', 'Assess metabolic stability across human liver microsomes.'],
-  });
+  }, 'drug_discovery');
 
   const supportingResearch: Array<{ label: string; url: string }> = [];
   if (pubchem.pubchemUrl) supportingResearch.push({ label: `PubChem CID ${pubchem.cid}`, url: pubchem.pubchemUrl });
@@ -801,7 +804,7 @@ export async function runDrugRepurposingPipeline(params: {
   focusType: 'drug' | 'disease';
   modelMode?: GeminiModelMode;
 }): Promise<DrugRepurposingAnalysis> {
-  const modelMode = params.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.modelMode ?? DEFAULT_GEMINI_MODEL;
   const query = params.query.trim();
 
   const [chembl, openTargets, trialsRes, fdaRes, litRes] = await Promise.all([
@@ -943,7 +946,7 @@ Rules:
       potentialSafetyConsiderations: string;
       confidenceLevel: string;
     }>;
-  }>(response.text, { opportunities: [] });
+  }>(response.text, { opportunities: [] }, 'drug_repurposing');
 
   return {
     id: `repurp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -976,7 +979,7 @@ export async function runHypothesisGeneratorPipeline(params: {
   topic: string;
   modelMode?: GeminiModelMode;
 }): Promise<HypothesisGenerationResult> {
-  const modelMode = params.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.modelMode ?? DEFAULT_GEMINI_MODEL;
   const topic = params.topic.trim();
 
   const [litRes, openTargets, trialsRes] = await Promise.all([
@@ -1093,7 +1096,7 @@ Rules:
       potentialResearchSignificance: string;
       suggestedValidationApproach: string;
     }>;
-  }>(response.text, { literatureGapsIdentified: [], hypotheses: [] });
+  }>(response.text, { literatureGapsIdentified: [], hypotheses: [] }, 'hypothesis_generation');
 
   return {
     id: `hyp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1189,17 +1192,18 @@ export async function runHumanizerPipeline(params: {
 }): Promise<HumanizerResult> {
   const style: HumanizerStyle = params.style ?? 'Academic Research';
   const action: HumanizerAction = params.action ?? 'humanize_document';
-  const modelMode = params.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.modelMode ?? DEFAULT_GEMINI_MODEL;
   const sourceText = params.text.trim();
 
   const invariantTokens = extractInvariantScientificTokens(sourceText);
 
-  // Split into manageable paragraphs so user can accept/reject per segment
-  const rawParagraphs = sourceText
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const paragraphs = rawParagraphs.length > 0 ? rawParagraphs : [sourceText];
+  // Split into structural blocks while preserving exact blank-line separators and headings
+  const structuredBlocks = splitParagraphsPreservingStructure(sourceText);
+  const blocks =
+    structuredBlocks.length > 0
+      ? structuredBlocks
+      : [{ text: sourceText, separatorAfter: '\n\n', isHeading: false }];
+  const paragraphs = blocks.map((b) => b.text);
 
   const ai = getAiClient(42000);
   const prompt = `Edit the following scientific text paragraphs using:
@@ -1315,23 +1319,29 @@ ${JSON.stringify(
       citationPreservation: 'Preserved',
       potentialMeaningChanges: 'None detected',
     },
-  });
+  }, 'humanizer_rewrite');
 
+  const sessionId = `rev_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const segMap = new Map(parsed.segments.map((s) => [s.index, s]));
-  const finalSegments = paragraphs.map((orig, idx) => {
+  const finalSegments = blocks.map((blk, idx) => {
     const edited = segMap.get(idx);
     return {
-      id: `seg_${idx}_${Date.now()}`,
+      id: `${sessionId}_p${idx}`,
       index: idx,
-      originalText: orig,
-      revisedText: edited?.revisedText?.trim() || orig,
-      rationale: edited?.rationale || 'Improved flow and clarity.',
+      order: idx,
+      originalText: blk.text,
+      revisedText: edited?.revisedText?.trim() || blk.text,
+      rationale: edited?.rationale || (blk.isHeading ? 'Heading preserved with style alignment.' : 'Improved flow and clarity.'),
+      separatorAfter: blk.separatorAfter,
+      isHeading: blk.isHeading,
       flaggedForScientificReview: Boolean(edited?.flaggedForScientificReview),
       reviewFlagReason: edited?.reviewFlagReason,
     };
   });
 
-  const revisedText = finalSegments.map((s) => s.revisedText).join('\n\n');
+  const revisedText = finalSegments
+    .map((s, idx) => s.revisedText + (idx < finalSegments.length - 1 ? s.separatorAfter || '\n\n' : ''))
+    .join('');
 
   // Programmatic invariant token verification (whitespace-tolerant for minor punctuation formatting)
   const compactRevised = revisedText.toLowerCase().replace(/\s+/g, '');
@@ -1343,6 +1353,7 @@ ${JSON.stringify(
     .map((s) => `Paragraph ${s.index + 1}: ${s.reviewFlagReason || 'Flagged for scientific review'}`);
 
   return {
+    sessionId,
     style,
     action,
     originalText: sourceText,
@@ -1368,7 +1379,7 @@ export async function generateUnifiedDiscoveryReport(params: {
   reportTitle: string;
   config: ReportConfig & { applyHumanizer?: boolean; writingStyle?: HumanizerStyle };
 }): Promise<GeneratedReport> {
-  const modelMode = params.config.modelMode ?? 'gemini-4-hydrogen';
+  const modelMode = params.config.modelMode ?? DEFAULT_GEMINI_MODEL;
   const ai = getAiClient(48000);
   const applyHumanizer = params.config.applyHumanizer !== false;
   const writingStyle = params.config.writingStyle ?? 'Academic Research';
@@ -1521,7 +1532,7 @@ Rules:
     establishedFacts: [],
     preliminaryFindings: [],
     references: [],
-  });
+  }, 'unified_discovery_report');
 
   const emptyComparison: EvidenceComparisonResult = {
     studies: [],

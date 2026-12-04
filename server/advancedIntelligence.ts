@@ -1,10 +1,12 @@
 import { Type } from '@google/genai';
 import {
   buildModelConfig,
+  DEFAULT_GEMINI_MODEL,
   getAiClient,
   parseJsonSafely,
   runWithModelFallback,
 } from './geminiService.ts';
+import { recordJsonParseFallback } from './diagnostics.ts';
 import {
   fetchDailyMedInfo,
   fetchOpenFdaData,
@@ -45,7 +47,7 @@ export async function buildCitationIntegrityReport(
   studies: PubMedStudy[],
   comparison: EvidenceComparisonResult,
   duplicateCount: number,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<CitationIntegrityResult> {
   const checkedAt = new Date().toISOString();
   const yearMap = new Map<string, number>();
@@ -202,9 +204,11 @@ Rules:
         ),
       })
     );
-    parsed = parseJsonSafely(response.text, parsed);
+    parsed = parseJsonSafely(response.text, parsed, 'citation_integrity');
   } catch (err) {
-    console.warn('Citation integrity LLM fallback triggered:', err instanceof Error ? err.message : err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    recordJsonParseFallback('citation_integrity_llm_error', errMsg);
+    parsed.integritySummary = `Automated deterministic citation check completed (AI verification unavailable: ${errMsg.slice(0, 140)}).`;
   }
 
   const normalizeStatus = (st: string): ClaimVerificationItem['verificationStatus'] => {
@@ -243,7 +247,7 @@ export async function runAiResearchCritic(
   comparison: EvidenceComparisonResult,
   drugStructure: DrugStructureData | null,
   regulatory: RegulatoryAndSafetyData,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<CriticAuditReport> {
   const auditedAt = new Date().toISOString();
   const ai = getAiClient();
@@ -352,9 +356,15 @@ Assign qualityScore (1-100), overallVerdict ("approved" | "revised" | "flagged_w
         ),
       })
     );
-    parsed = parseJsonSafely(response.text, fallbackCritic);
+    parsed = parseJsonSafely(response.text, fallbackCritic, 'research_critic');
   } catch (err) {
-    console.warn('AI Critic LLM fallback triggered:', err instanceof Error ? err.message : err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    recordJsonParseFallback('research_critic_llm_error', errMsg);
+    parsed.overallVerdict = 'flagged_with_disclosures';
+    parsed.unresolvedDisclosures = [
+      ...parsed.unresolvedDisclosures,
+      `AI Critic live audit degraded to deterministic metrics (${errMsg.slice(0, 120)}).`,
+    ];
   }
 
   const verdict =
@@ -381,7 +391,7 @@ export async function buildDrugKnowledgeGraph(
   regulatory: RegulatoryAndSafetyData,
   drugStructure: DrugStructureData | null,
   studies: PubMedStudy[],
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<KnowledgeGraphData> {
   const generatedAt = new Date().toISOString();
   const ai = getAiClient();
@@ -481,9 +491,10 @@ Every edge MUST cite its evidenceBasis (e.g., "FDA Label", "PubMed PMID:...", "C
         ),
       })
     );
-    parsed = parseJsonSafely(response.text, fallbackGraph);
+    parsed = parseJsonSafely(response.text, fallbackGraph, 'knowledge_graph');
   } catch (err) {
-    console.warn('Knowledge graph LLM fallback triggered:', err instanceof Error ? err.message : err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    recordJsonParseFallback('knowledge_graph_llm_error', errMsg);
   }
 
   const validCats = new Set(['drug', 'disease', 'target', 'enzyme', 'receptor', 'pathway', 'adr', 'trial']);
@@ -505,7 +516,7 @@ Every edge MUST cite its evidenceBasis (e.g., "FDA Label", "PubMed PMID:...", "C
 
 export async function generateDrugMonograph(
   drugName: string,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<DrugMonograph> {
   const [pubchem, fda, dailymed, lit] = await Promise.all([
     fetchPubChemCompound(drugName),
@@ -666,7 +677,7 @@ If any field is missing from retrieved regulatory/scientific records, state "Not
 export async function compareMultipleDrugs(
   drugNames: string[],
   conditionContext: string,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<DrugComparisonResult> {
   const cleanDrugs = drugNames.map((d) => d.trim()).filter(Boolean).slice(0, 4);
   const perDrugData = await Promise.all(
@@ -814,7 +825,7 @@ For EACH drug, fill all comparative parameters cleanly, explicitly noting any da
 
 export async function analyzeToxicologyProfile(
   substance: string,
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<ToxicologyProfile> {
   const [pubchem, fda, pubmed] = await Promise.all([
     fetchPubChemCompound(substance),
@@ -959,7 +970,7 @@ export async function generateAcademicStudyPack(
     questionCount?: number;
     difficulty?: string;
   },
-  modelMode: GeminiModelMode = 'gemini-4-hydrogen'
+  modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<AcademicStudyPack> {
   const cleanText = input.topicOrText.trim().slice(0, 18000);
   const questionCount = Math.max(3, Math.min(8, Number(input.questionCount || 5)));

@@ -49,7 +49,12 @@ import {
   getOnlineUserIds,
 } from './connectRealtime.ts';
 import { getDiscoveryItem, getProject, getReport, listDiscoveryItems, listProjects, listReports } from './db.ts';
-import { formatGeminiError } from './geminiService.ts';
+import {
+  DEFAULT_GEMINI_MODEL,
+  formatGeminiError,
+  isPaidTierOrLimitZeroError,
+  isQuotaOrRateLimitError,
+} from './geminiService.ts';
 import { emitUserNotification, getConnectPushStatus } from './pushService.ts';
 
 const ALLOWED_ATTACHMENT_MIME = new Set([
@@ -661,7 +666,12 @@ export function registerConnectRoutes(app: Express): void {
       });
       res.json({ result });
     } catch (err) {
-      res.status(500).json({ error: formatGeminiError(err, 'gemini-4-hydrogen') });
+      const status = isPaidTierOrLimitZeroError(err)
+        ? 402
+        : isQuotaOrRateLimitError(err)
+          ? 429
+          : 500;
+      res.status(status).json({ error: formatGeminiError(err, DEFAULT_GEMINI_MODEL) });
     }
   });
 

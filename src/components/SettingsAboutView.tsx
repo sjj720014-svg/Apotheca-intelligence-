@@ -20,6 +20,7 @@ import {
   Moon,
   Palette,
   Pill,
+  RefreshCw,
   Settings2,
   ShieldCheck,
   Smartphone,
@@ -36,10 +37,14 @@ import type {
   UserProfile,
   WorkingMode,
 } from '../types/apotheca.ts';
+import { APP_VERSION } from '../utils/appVersion.ts';
 import { useOnlineStatus, usePWAInstall } from '../utils/pwa.ts';
 import { ConnectLogo, ConnectSymbol } from './ConnectLogo.tsx';
 import { MolecularALogo } from './MolecularALogo.tsx';
 import { ResearchCard, SegmentedTabs } from './ui/ApothecaUI.tsx';
+import { UpdateCenterView } from './UpdateCenterView.tsx';
+
+export type SettingsSectionId = 'workspace' | 'updates' | 'about' | 'brand';
 
 interface SettingsAboutViewProps {
   user: UserProfile | null;
@@ -47,9 +52,12 @@ interface SettingsAboutViewProps {
   token: string | null;
   darkMode: boolean;
   developerAttribution: string;
+  initialSection?: SettingsSectionId;
   onUpdateDeveloperAttribution: (next: string) => void;
   onToggleDarkMode: (next: boolean) => void;
   onOpenDiagnostics: () => void;
+  onRequireSignIn?: () => void;
+  onRefreshMonitoringData?: () => void;
   onAuthSuccess: (token: string, user: UserProfile, preferences: UserPreferences) => void;
   onLogout: () => void;
   onPreferencesUpdated: (prefs: UserPreferences) => void;
@@ -93,14 +101,17 @@ export function SettingsAboutView({
   token,
   darkMode,
   developerAttribution,
+  initialSection,
   onUpdateDeveloperAttribution,
   onToggleDarkMode,
   onOpenDiagnostics,
+  onRequireSignIn,
+  onRefreshMonitoringData,
   onAuthSuccess,
   onLogout,
   onPreferencesUpdated,
 }: SettingsAboutViewProps) {
-  const [sectionTab, setSectionTab] = useState<'workspace' | 'about' | 'brand'>('workspace');
+  const [sectionTab, setSectionTab] = useState<SettingsSectionId>(initialSection || 'workspace');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -117,6 +128,12 @@ export function SettingsAboutView({
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
+
+  useEffect(() => {
+    if (initialSection) {
+      setSectionTab(initialSection);
+    }
+  }, [initialSection]);
 
   useEffect(() => {
     setLocalPrefs(preferences);
@@ -220,6 +237,7 @@ export function SettingsAboutView({
               onChange={setSectionTab}
               items={[
                 { id: 'workspace', label: 'Settings', icon: <Settings2 className="h-3.5 w-3.5" /> },
+                { id: 'updates', label: 'Update Center', icon: <RefreshCw className="h-3.5 w-3.5" /> },
                 { id: 'about', label: 'About', icon: <Info className="h-3.5 w-3.5" /> },
                 { id: 'brand', label: 'Brand Kit', icon: <Palette className="h-3.5 w-3.5" /> },
               ]}
@@ -235,6 +253,15 @@ export function SettingsAboutView({
           </div>
         </div>
       </div>
+
+      {/* TAB: AUTONOMOUS UPDATE CENTER */}
+      {sectionTab === 'updates' && (
+        <UpdateCenterView
+          token={token}
+          onRequireSignIn={onRequireSignIn || (() => {})}
+          onRefreshMonitoringData={onRefreshMonitoringData}
+        />
+      )}
 
       {/* TAB 1: WORKSPACE SETTINGS & ACCOUNT */}
       {sectionTab === 'workspace' && (
@@ -513,10 +540,10 @@ export function SettingsAboutView({
                       }
                       className="w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3 py-2.5 text-[#101B2D] dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA]"
                     >
-                      <option value="gemini-4-hydrogen">Standard · Search Grounded</option>
-                      <option value="gemini-3.1-flash-lite">Fast Extraction</option>
-                      <option value="gemini-4-neon">Complex Interactive</option>
-                      <option value="gemini-4-carbon">High Thinking Mode</option>
+                      <option value="gemini-3.1-flash-lite">Fast Extraction · Grounded Default</option>
+                      <option value="gemini-4-hydrogen">Standard · Auto-Fallback</option>
+                      <option value="gemini-4-neon">Complex Interactive · Auto-Fallback</option>
+                      <option value="gemini-4-carbon">High Thinking · Auto-Fallback</option>
                     </select>
                   </div>
 
@@ -781,7 +808,7 @@ export function SettingsAboutView({
                 <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-2 dark:border-[#233552]">
                   <span>Application Version</span>
                   <span className="font-mono font-semibold tabular-nums text-[#101B2D] dark:text-[#F5F7FA]">
-                    2.5.0
+                    {APP_VERSION}
                   </span>
                 </div>
                 <div className="flex items-center justify-between border-b border-[#DCE3ED] pb-2 dark:border-[#233552]">

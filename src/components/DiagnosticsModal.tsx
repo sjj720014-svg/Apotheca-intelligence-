@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  Cpu,
   Database,
   RefreshCw,
   Server,
   ShieldAlert,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type { DatabaseHealthItem } from '../types/apotheca.ts';
@@ -58,6 +60,41 @@ interface DiagnosticsPayload {
   };
 }
 
+interface AiModelHealthItem {
+  modelId: string;
+  category: 'text' | 'image' | 'video';
+  status: 'available' | 'cooldown' | 'paid_tier_required' | 'unconfigured';
+  cooldownSecondsRemaining: number;
+  lastReason: string | null;
+  fallbackChain?: string[];
+}
+
+interface AiHealthPayload {
+  geminiConfigured: boolean;
+  defaultModel: string;
+  models: AiModelHealthItem[];
+  checkedAt?: string;
+}
+
+interface SelfTestCheckItem {
+  id: string;
+  label: string;
+  status: 'operational' | 'partial' | 'configuration_required' | 'failed';
+  latencyMs: number;
+  modelUsed: string | null;
+  usedFallback?: boolean;
+  detail: string;
+}
+
+interface AiSelfTestPayload {
+  ok: boolean;
+  ranAt: string;
+  totalDurationMs: number;
+  checks: SelfTestCheckItem[];
+  databases: DatabaseHealthItem[];
+  health: AiHealthPayload;
+}
+
 interface DiagnosticsModalProps {
   open: boolean;
   onClose: () => void;
@@ -65,18 +102,30 @@ interface DiagnosticsModalProps {
 
 export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
   const [data, setData] = useState<DiagnosticsPayload | null>(null);
+  const [aiHealth, setAiHealth] = useState<AiHealthPayload | null>(null);
+  const [selfTest, setSelfTest] = useState<AiSelfTestPayload | null>(null);
+  const [includeMediaProbe, setIncludeMediaProbe] = useState(false);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadDiagnostics = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/diagnostics');
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load diagnostics');
+      const [diagRes, aiRes] = await Promise.all([
+        fetch('/api/diagnostics'),
+        fetch('/api/ai/health'),
+      ]);
+      const json = await diagRes.json();
+      if (!diagRes.ok) throw new Error(json.error || 'Failed to load diagnostics');
       setData(json as DiagnosticsPayload);
+
+      if (aiRes.ok) {
+        const aiJson = await aiRes.json();
+        setAiHealth(aiJson as AiHealthPayload);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch diagnostics');
     } finally {
@@ -86,7 +135,7 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
 
   useEffect(() => {
     if (open) {
-      loadDiagnostics();
+      void loadDiagnostics();
     }
   }, [open, loadDiagnostics]);
 
@@ -94,14 +143,20 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
     setChecking(true);
     setError(null);
     try {
-      const res = await fetch('/api/diagnostics/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ force: true }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Live health check failed');
+      const [checkRes, aiRes] = await Promise.all([
+        fetch('/api/diagnostics/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: true }),
+        }),
+        fetch('/api/ai/health'),
+      ]);
+      const json = await checkRes.json();
+      if (!checkRes.ok) throw new Error(json.error || 'Live health check failed');
       setData(json as DiagnosticsPayload);
+      if (aiRes.ok) {
+        setAiHealth((await aiRes.json()) as AiHealthPayload);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Live health check failed');
     } finally {
@@ -109,9 +164,55 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
     }
   };
 
+  const handleRunAiSelfTest = async () => {
+    setTestingAi(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/ai/self-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includeMediaProbe }),
+      });
+      const json = (await res.json()) as AiSelfTestPayload & { error?: string };
+      if (!res.ok && !Array.isArray(json.checks)) {
+        throw new Error(json.error || 'AI Self-Test failed');
+      }
+      setSelfTest(json);
+      if (json.health) {
+        setAiHealth(json.health);
+      }
+      await loadDiagnostics();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI Self-Test failed');
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   if (!open) return null;
 
   const diag = data?.diagnostics;
+
+  const modelBadgeStyle = (status: AiModelHealthItem['status']) => {
+    if (status === 'available') {
+      return 'bg-[#20B78A]/15 text-[#138563] dark:text-[#20B78A]';
+    }
+    if (status === 'paid_tier_required') {
+      return 'bg-amber-500/15 text-amber-800 dark:text-[#F5C84C]';
+    }
+    if (status === 'cooldown') {
+      return 'bg-orange-500/15 text-orange-700 dark:text-orange-300';
+    }
+    return 'bg-rose-500/15 text-rose-700 dark:text-rose-400';
+  };
+
+  const checkBadgeStyle = (status: SelfTestCheckItem['status']) => {
+    if (status === 'operational') return 'text-[#138563] dark:text-[#20B78A]';
+    if (status === 'partial' || status === 'configuration_required') {
+      return 'text-[#A16207] dark:text-[#F5C84C]';
+    }
+    return 'text-rose-700 dark:text-rose-400';
+  };
 
   return (
     <div
@@ -126,23 +227,32 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
             <Activity className="h-5 w-5 text-[#247BFA]" />
             <div>
               <h2 className="font-display text-base font-bold text-[#101B2D] dark:text-[#F5F7FA]">
-                Developer Diagnostics & System Telemetry
+                Developer Diagnostics & Live AI Telemetry
               </h2>
               <p className="text-xs text-[#4B5B73] dark:text-[#AAB5C4]">
-                Redacted runtime diagnostics for AI models, SQLite storage, scientific databases, and exports.
+                Redacted runtime diagnostics for Gemini routing, SQLite storage, scientific databases, and exports.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleRunLiveCheck}
-              disabled={checking || loading}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#247BFA] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+              disabled={checking || loading || testingAi}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] disabled:opacity-50 dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA]"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-              <span>{checking ? 'Checking...' : 'Run Live Health Check'}</span>
+              <span>{checking ? 'Checking DBs...' : 'Check DBs'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRunAiSelfTest}
+              disabled={testingAi || loading}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#247BFA] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${testingAi ? 'animate-pulse' : ''}`} />
+              <span>{testingAi ? 'Testing Live AI...' : 'Run Live AI Self-Test'}</span>
             </button>
             <button
               type="button"
@@ -190,7 +300,7 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
                   <Server className="h-4 w-4" />
                 </div>
                 <div className="mt-1.5 font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
-                  {diag.geminiConfigured ? 'Configured' : 'Key Missing'} ·{' '}
+                  {diag.geminiConfigured ? 'Configured (Secrets)' : 'Key Missing'} ·{' '}
                   <span className="font-mono tabular-nums">{diag.aiStats.avgLatencyMs}ms avg</span>
                 </div>
                 <div className="mt-1 font-mono text-[11px] tabular-nums text-[#6C7D96] dark:text-[#AAB5C4]">
@@ -227,6 +337,124 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
                 </div>
               </div>
             </div>
+
+            {/* Live AI Self-Test Runner & Results */}
+            <div className="rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] p-4 dark:border-[#233552] dark:bg-[#0D1625]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
+                  <Cpu className="h-4 w-4 text-[#247BFA]" />
+                  <span>Live AI Provider & Capability Self-Test</span>
+                </div>
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[#4B5B73] dark:text-[#AAB5C4]">
+                  <input
+                    type="checkbox"
+                    checked={includeMediaProbe}
+                    onChange={(e) => setIncludeMediaProbe(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[#DCE3ED] accent-[#247BFA]"
+                  />
+                  <span>Include Paid-Tier Image Media Probe</span>
+                </label>
+              </div>
+
+              {selfTest ? (
+                <div className="mt-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between text-[11px] text-[#4B5B73] dark:text-[#AAB5C4]">
+                    <span>
+                      Completed at {new Date(selfTest.ranAt).toLocaleTimeString()} · Total duration{' '}
+                      <span className="font-mono font-semibold">{selfTest.totalDurationMs}ms</span>
+                    </span>
+                    <span
+                      className={`font-mono font-bold uppercase ${
+                        selfTest.ok ? 'text-[#20B78A]' : 'text-[#A16207] dark:text-[#F5C84C]'
+                      }`}
+                    >
+                      {selfTest.ok ? 'Core AI Operational' : 'Attention Required'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {selfTest.checks.map((chk) => (
+                      <div
+                        key={chk.id}
+                        className="rounded-xl border border-[#DCE3ED] bg-white p-3 dark:border-[#233552] dark:bg-[#15233A]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
+                            {chk.label}
+                          </span>
+                          <span
+                            className={`font-mono text-[10px] font-bold uppercase ${checkBadgeStyle(chk.status)}`}
+                          >
+                            {chk.status.replace(/_/g, ' ')} · {chk.latencyMs}ms
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#4B5B73] dark:text-[#AAB5C4]">
+                          {chk.detail}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-[#4B5B73] dark:text-[#AAB5C4]">
+                  Click &ldquo;Run Live AI Self-Test&rdquo; above to run live end-to-end verification of structured JSON reasoning, Google Search grounding, and Humanizer invariant preservation against the configured server key.
+                </p>
+              )}
+            </div>
+
+            {/* Per-Model Health & Routing Fallback Matrix */}
+            {aiHealth && (
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
+                    Gemini Model Routing & Availability (Default: {aiHealth.defaultModel})
+                  </h3>
+                  <span className="font-mono text-[10px] text-[#6C7D96] dark:text-[#AAB5C4]">
+                    {aiHealth.geminiConfigured ? 'Key configured via Settings > Secrets' : 'Unconfigured'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {aiHealth.models.map((m) => {
+                    const stats = diag.aiStats.byModel[m.modelId];
+                    return (
+                      <div
+                        key={m.modelId}
+                        className="rounded-xl border border-[#DCE3ED] bg-white p-3 dark:border-[#233552] dark:bg-[#101B2D]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-[#101B2D] dark:text-[#F5F7FA]">
+                            {m.modelId}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${modelBadgeStyle(m.status)}`}
+                          >
+                            {m.status.replace(/_/g, ' ')}
+                            {m.cooldownSecondsRemaining > 0 ? ` (${m.cooldownSecondsRemaining}s)` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#6C7D96] dark:text-[#AAB5C4]">
+                          <span>
+                            {m.category.toUpperCase()}
+                            {m.fallbackChain && m.fallbackChain.length > 1
+                              ? ` · Chain: ${m.fallbackChain.join(' -> ')}`
+                              : ''}
+                          </span>
+                          {stats && (
+                            <span className="font-mono tabular-nums">
+                              {stats.calls} calls · {stats.errors} err · {stats.avgLatencyMs}ms
+                            </span>
+                          )}
+                        </div>
+                        {m.lastReason && (
+                          <div className="mt-1 truncate text-[10px] text-amber-700 dark:text-[#F5C84C]">
+                            {m.lastReason}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {diag.lastTestRun && (
               <div
@@ -337,3 +565,4 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
     </div>
   );
 }
+

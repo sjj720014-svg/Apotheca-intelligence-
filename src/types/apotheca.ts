@@ -47,6 +47,8 @@ export interface PubMedStudy {
   abstract: string;
   sourceDatabase?: string;
   isRetracted?: boolean;
+  isCorrection?: boolean;
+  correctionNote?: string | null;
   citationCount?: number | null;
   isOpenAccess?: boolean;
 }
@@ -888,12 +890,21 @@ export interface HypothesisGenerationResult {
   createdAt: string;
 }
 
+export type RevisionDecision = 'PENDING' | 'REVISION_ACCEPTED' | 'REVISION_REJECTED';
+export type RevisionDisplayedStatus =
+  | 'Pending Review'
+  | 'Revision Accepted'
+  | 'Original Retained';
+
 export interface HumanizerRevisionSegment {
   id: string;
   index: number;
+  order?: number;
   originalText: string;
   revisedText: string;
   rationale: string;
+  separatorAfter?: string;
+  isHeading?: boolean;
   flaggedForScientificReview: boolean;
   reviewFlagReason?: string;
 }
@@ -916,6 +927,7 @@ export interface HumanizerQualityReview {
 }
 
 export interface HumanizerResult {
+  sessionId?: string;
   style: HumanizerStyle;
   action: HumanizerAction;
   originalText: string;
@@ -923,6 +935,52 @@ export interface HumanizerResult {
   segments: HumanizerRevisionSegment[];
   qualityReview: HumanizerQualityReview;
   processedAt: string;
+}
+
+export interface RevisionParagraph {
+  id: string;
+  order: number;
+  originalText: string;
+  revisedText: string;
+  decision: RevisionDecision;
+  displayedStatus: RevisionDisplayedStatus;
+  selectedFinalText: string;
+  rationale: string;
+  separatorAfter: string;
+  isHeading: boolean;
+  flaggedForScientificReview: boolean;
+  reviewFlagReason?: string;
+  updatedAt?: string;
+}
+
+export interface RevisionSession {
+  id: string;
+  documentTitle: string;
+  style: HumanizerStyle;
+  action: HumanizerAction;
+  originalManuscript: string;
+  assembledManuscript: string;
+  prefixText: string;
+  suffixText: string;
+  paragraphs: RevisionParagraph[];
+  qualityReview: HumanizerQualityReview;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export interface RevisionSessionSummary {
+  id: string;
+  documentTitle: string;
+  style: HumanizerStyle;
+  action: HumanizerAction;
+  totalParagraphs: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  pendingCount: number;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
 }
 
 export interface SavedDiscoveryItem {
@@ -1176,4 +1234,302 @@ export type ConnectRealtimeEvent =
   | { type: 'notification:created'; notification: ConnectNotification }
   | { type: 'notification:updated'; notificationId: string; action: 'read' | 'unread' | 'dismissed' | 'restored' }
   | { type: 'notifications:bulk_updated'; action: 'read_all' | 'clear_read' };
+
+// ============================================================================
+// APOTHECA INTELLIGENCE — AUTONOMOUS UPDATE ECOSYSTEM
+// ============================================================================
+
+export type UpdateEngineId = 'app' | 'ai' | 'scientific';
+export type UpdateRiskLevel = 'safe' | 'moderate' | 'high';
+export type UpdateApprovalStatus = 'not_required' | 'pending_approval' | 'approved' | 'rejected';
+export type UpdatePendingStatus =
+  | 'pending'
+  | 'validated'
+  | 'applied'
+  | 'failed'
+  | 'rolled_back'
+  | 'rejected';
+
+export type UpdateScheduleFrequency = 'hourly' | 'daily' | 'weekly' | 'manual';
+
+export interface UpdateEngineConfigRecord {
+  engine: UpdateEngineId;
+  name: string;
+  description: string;
+  enabled: boolean;
+  pausedNonCritical: boolean;
+  frequency: UpdateScheduleFrequency;
+  cronExpression: string;
+  lastCheckedAt: string | null;
+  lastSuccessAt: string | null;
+  nextRunAt: string | null;
+  lastStatus: 'never_run' | 'idle' | 'running' | 'ok' | 'partial' | 'error';
+  lastError: string | null;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+export interface DependencyVulnerability {
+  id: string;
+  summary: string;
+  severity: 'low' | 'moderate' | 'high' | 'critical' | 'unknown';
+  fixedVersion: string | null;
+  referenceUrl: string | null;
+}
+
+export interface DependencyAuditItem {
+  name: string;
+  installedVersion: string;
+  latestVersion: string | null;
+  isDev: boolean;
+  deprecatedNotice: string | null;
+  updateAvailable: boolean;
+  updateSeverity: 'current' | 'patch' | 'minor' | 'major' | 'unknown';
+  vulnerabilities: DependencyVulnerability[];
+  auditStatus: 'verified' | 'offline_or_skipped';
+}
+
+export interface AppRuntimeStatus {
+  installedVersion: string;
+  latestReleaseVersion: string | null;
+  latestReleaseUrl: string | null;
+  releaseCheckStatus: 'current' | 'update_available' | 'unconfigured' | 'unreachable';
+  releaseCheckNote: string;
+  schemaVersion: number;
+  schemaIntegrityOk: boolean;
+  nodeVersion: string;
+  uptimeSeconds: number;
+  platforms: {
+    webPwaReady: boolean;
+    netlifyHookConfigured: boolean;
+    githubRepoConfigured: boolean;
+    androidBridgePackage: string | null;
+    androidPlayUpdateNote: string;
+  };
+  recurringErrorsCount: number;
+  detectedIssues: Array<{
+    id: string;
+    category: 'security' | 'dependency' | 'runtime_error' | 'performance' | 'schema';
+    severity: 'info' | 'warning' | 'critical';
+    title: string;
+    detail: string;
+    recommendedAction: string;
+  }>;
+  dependencies: DependencyAuditItem[];
+  dependenciesCheckedAt: string | null;
+}
+
+export interface PendingUpdateItem {
+  id: string;
+  engine: UpdateEngineId;
+  title: string;
+  category: string;
+  summary: string;
+  changelog: string;
+  previousVersion: string;
+  targetVersion: string;
+  riskLevel: UpdateRiskLevel;
+  requiresApproval: boolean;
+  approvalStatus: UpdateApprovalStatus;
+  status: UpdatePendingStatus;
+  source: string;
+  validationSummary: string | null;
+  createdAt: string;
+  appliedAt: string | null;
+  approvedBy: string | null;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+export interface UpdateHistoryLogRecord {
+  id: string;
+  engine: UpdateEngineId;
+  action: string;
+  actorUserId: string | null;
+  actorName: string;
+  previousVersion: string | null;
+  newVersion: string | null;
+  source: string;
+  changesMade: string[];
+  validationResults: string;
+  deploymentResult: 'success' | 'failed' | 'rolled_back' | 'skipped' | 'awaiting_approval';
+  rollbackStatus: 'not_needed' | 'restored' | 'failed';
+  errorDetails: string | null;
+  createdAt: string;
+}
+
+export interface UpdateBackupCheckpoint {
+  id: string;
+  engine: UpdateEngineId | 'all';
+  label: string;
+  checkpointType: 'manual' | 'pre_update' | 'scheduled';
+  versionTag: string;
+  backupFileName: string;
+  sha256: string;
+  sizeBytes: number;
+  dbIntegrityOk: boolean;
+  preservedCounts: Record<string, number>;
+  createdBy: string;
+  createdAt: string;
+  restoredAt: string | null;
+}
+
+export type AiPlatformModuleId =
+  | 'research_assistant'
+  | 'drug_research'
+  | 'disease_research'
+  | 'drug_discovery'
+  | 'molecular_analysis'
+  | 'clinical_research'
+  | 'humanizer'
+  | 'academic'
+  | 'reports_studio'
+  | 'apotheca_connect_ai';
+
+export interface AiModuleHealth {
+  moduleId: AiPlatformModuleId;
+  moduleName: string;
+  activeModel: string;
+  fallbackModel: string;
+  promptVersion: string;
+  totalCalls: number;
+  errors: number;
+  avgLatencyMs: number;
+  health: 'healthy' | 'degraded' | 'attention';
+}
+
+export interface AiConfigVersionRecord {
+  id: string;
+  versionLabel: string;
+  moduleId: AiPlatformModuleId | 'platform_default';
+  primaryModel: string;
+  fallbackModel: string;
+  promptSummary: string;
+  validationPassed: boolean;
+  validationReport: string;
+  isActive: boolean;
+  previousVersionId: string | null;
+  createdAt: string;
+  activatedAt: string | null;
+}
+
+export interface AiCompatibilityTestResult {
+  modelId: string;
+  roleLabel: string;
+  approvedInRegistry: boolean;
+  deprecatedFlag: boolean;
+  deprecationReason: string | null;
+  liveReachable: boolean | null;
+  jsonSchemaPassed: boolean | null;
+  citationCheckPassed: boolean | null;
+  latencyMs: number | null;
+  fallbackModel: string;
+  recommendation: string;
+  testedAt: string;
+}
+
+export type ScientificEvidenceTier =
+  | 'established'
+  | 'preliminary'
+  | 'hypothesis'
+  | 'conflicting'
+  | 'unverified';
+
+export interface ScientificUpdateRecord {
+  id: string;
+  monitorId: string | null;
+  targetName: string;
+  sourceName: string;
+  recordId: string;
+  doi: string | null;
+  pmid: string | null;
+  nctId: string | null;
+  title: string;
+  summary: string;
+  originalUrl: string;
+  publicationDate: string;
+  lastVerifiedAt: string;
+  studyType: string;
+  evidenceLevel: string;
+  evidenceTier: ScientificEvidenceTier;
+  isRetracted: boolean;
+  isCorrection: boolean;
+  correctionNote: string | null;
+  limitations: string;
+  isRead: boolean;
+}
+
+export interface UpdateNotificationPreferences {
+  inAppEnabled: boolean;
+  connectFeedEnabled: boolean;
+  criticalSecurityAlertsAlwaysOn: true;
+  notifyOnAppUpdates: boolean;
+  notifyOnAiUpdates: boolean;
+  notifyOnScientificUpdates: boolean;
+  notifyOnRetractions: boolean;
+  frequency: 'realtime' | 'daily_digest' | 'weekly_digest';
+  minPriority: 'all' | 'important' | 'critical';
+}
+
+export interface AiMaintenanceAnalysisResult {
+  generatedAt: string;
+  modelUsed: string | null;
+  geminiConfigured: boolean;
+  overallHealthSummary: string;
+  verifiedSystemFacts: string[];
+  automatedTestObservations: string[];
+  prioritizedRecommendations: Array<{
+    priority: 'Critical' | 'High' | 'Medium' | 'Low';
+    engine: UpdateEngineId;
+    title: string;
+    rationale: string;
+    riskLevel: UpdateRiskLevel;
+    requiresApproval: boolean;
+  }>;
+  proposedFixes: Array<{
+    title: string;
+    targetArea: string;
+    validationPlan: string;
+    rollbackPlan: string;
+  }>;
+  disclaimer: string;
+}
+
+export interface UpdateCenterOverview {
+  generatedAt: string;
+  overallStatus: 'healthy' | 'attention_needed' | 'updates_available' | 'critical_alert';
+  engines: UpdateEngineConfigRecord[];
+  pendingUpdates: PendingUpdateItem[];
+  appStatus: AppRuntimeStatus;
+  aiStatus: {
+    geminiConfigured: boolean;
+    deprecatedModelsDetected: string[];
+    modules: AiModuleHealth[];
+    compatibilityTests: AiCompatibilityTestResult[];
+    configVersions: AiConfigVersionRecord[];
+    aiStats: {
+      totalCalls: number;
+      fallbacksTriggered: number;
+      jsonParseFallbacks: number;
+      errors: number;
+      avgLatencyMs: number;
+    };
+  };
+  scientificStatus: {
+    monitorsCount: number;
+    unreadScientificAlerts: number;
+    retractionAlertsCount: number;
+    databases: DatabaseHealthItem[];
+    recentRecords: ScientificUpdateRecord[];
+  };
+  history: UpdateHistoryLogRecord[];
+  checkpoints: UpdateBackupCheckpoint[];
+  notificationPrefs: UpdateNotificationPreferences;
+  recentErrors: Array<{
+    id: string;
+    timestamp: string;
+    source: string;
+    level: 'info' | 'warn' | 'error';
+    message: string;
+  }>;
+}
+
 

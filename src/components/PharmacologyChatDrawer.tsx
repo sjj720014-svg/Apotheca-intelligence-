@@ -8,7 +8,9 @@ import {
   Download,
   ExternalLink,
   Paperclip,
+  RefreshCw,
   Send,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ interface PharmacologyChatDrawerProps {
   projectId: string | null;
   projectTitle?: string;
   authToken?: string | null;
+  modelMode?: GeminiModelMode;
   variant?: 'drawer' | 'embedded';
   initialPrompt?: string;
   onInitialPromptConsumed?: () => void;
@@ -39,22 +42,40 @@ export function PharmacologyChatDrawer({
   projectId,
   projectTitle,
   authToken,
+  modelMode: propModelMode,
   variant = 'drawer',
   initialPrompt,
   onInitialPromptConsumed,
 }: PharmacologyChatDrawerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [modelMode, setModelMode] = useState<GeminiModelMode>('gemini-4-hydrogen');
+  const [modelMode, setModelMode] = useState<GeminiModelMode>(
+    propModelMode ?? 'gemini-3.1-flash-lite'
+  );
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [attachedFile, setAttachedFile] = useState<{ name: string; content: string } | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const isVisible = variant === 'embedded' || open;
+
+  useEffect(() => {
+    if (propModelMode) {
+      setModelMode(propModelMode);
+    }
+  }, [propModelMode]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (initialPrompt && isVisible) {
@@ -95,7 +116,7 @@ export function PharmacologyChatDrawer({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  }, [messages, loading, streamingText]);
 
   const handleFileAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -120,7 +141,11 @@ export function PharmacologyChatDrawer({
     e.target.value = '';
   };
 
-  const submitMessage = async (rawText: string) => {
+  const handleStopStreaming = () => {
+    abortRef.current?.abort();
+  };
+
+  const submitMessage = async (rawText: string, clearComposer = true) => {
     const trimmed = rawText.trim();
     if ((!trimmed && !attachedFile) || loading) return;
 
@@ -128,14 +153,23 @@ export function PharmacologyChatDrawer({
       ? `${trimmed || 'Analyze the attached scientific notes:'}\n\n[Attached File: ${attachedFile.name}]\n${attachedFile.content}`
       : trimmed;
 
-    setInput('');
-    setAttachedFile(null);
+    if (clearComposer) {
+      setInput('');
+      setAttachedFile(null);
+    }
     setLoading(true);
+    setStreamingText('');
+    setLastFailedPrompt(null);
     setError(null);
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const res = await fetch('/api/chat', {
+      const res = await fetch('/api/chat/stream', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -146,13 +180,88 @@ export function PharmacologyChatDrawer({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Chat request failed');
-      setMessages(json.messages);
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('text/event-stream')) {
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || 'Chat request failed');
+        if (Array.isArray(json.messages)) {
+          setMessages(json.messages);
+        }
+        return;
+      }
+
+      const reader = res.body?.getReader();
+      if (!reader) {
+        throw new Error('Streaming response body unavailable.');
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let accumulated = '';
+      let streamCompleted = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() ?? '';
+
+        for (const frame of frames) {
+          for (const line of frame.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            let evt: {
+              type?: string;
+              text?: string;
+              messages?: ChatMessage[];
+              error?: string;
+            };
+            try {
+              evt = JSON.parse(payloadStr);
+            } catch {
+              continue;
+            }
+            if (evt.type === 'delta' && typeof evt.text === 'string') {
+              accumulated += evt.text;
+              setStreamingText(accumulated);
+            } else if (evt.type === 'done' && Array.isArray(evt.messages)) {
+              setMessages(evt.messages);
+              setStreamingText('');
+              streamCompleted = true;
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || 'Chat stream failed');
+            }
+          }
+        }
+      }
+
+      if (!streamCompleted && accumulated) {
+        const refreshRes = await fetch(`/api/chat?projectId=${encodeURIComponent(projectId || '')}`, {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        }).catch(() => null);
+        if (refreshRes?.ok) {
+          const data = await refreshRes.json().catch(() => null);
+          if (data && Array.isArray(data.messages)) {
+            setMessages(data.messages);
+          }
+        }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send message');
-      reportClientError('PharmacologyChatDrawer.send', err);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (!streamingText && clearComposer && !input) {
+          setInput(trimmed);
+        }
+      } else {
+        setLastFailedPrompt(composed);
+        setError(err instanceof Error ? err.message : 'Failed to send message');
+        reportClientError('PharmacologyChatDrawer.send', err);
+      }
     } finally {
+      abortRef.current = null;
+      setStreamingText('');
       setLoading(false);
     }
   };
@@ -280,10 +389,10 @@ export function PharmacologyChatDrawer({
           onChange={(e) => setModelMode(e.target.value as GeminiModelMode)}
           className="rounded-lg border border-[#DCE3ED] bg-white px-2.5 py-1 text-xs font-medium text-[#101B2D] focus:border-[#247BFA] focus:outline-none dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]"
         >
-          <option value="gemini-4-hydrogen">Standard · Search Grounded</option>
-          <option value="gemini-3.1-flash-lite">Fast Extraction</option>
-          <option value="gemini-4-neon">Complex Interactive</option>
-          <option value="gemini-4-carbon">High Thinking Mode</option>
+          <option value="gemini-3.1-flash-lite">Fast Extraction (Recommended Default)</option>
+          <option value="gemini-4-hydrogen">Standard · Search Grounded (Auto-Fallback)</option>
+          <option value="gemini-4-neon">Complex Interactive (Auto-Fallback)</option>
+          <option value="gemini-4-carbon">High Thinking Mode (Auto-Fallback)</option>
         </select>
       </div>
 
@@ -398,20 +507,50 @@ export function PharmacologyChatDrawer({
         })}
 
         {loading && (
-          <div className="max-w-[85%] space-y-2 rounded-2xl border border-[#DCE3ED] bg-[#F5F7FA] p-4 dark:border-[#233552] dark:bg-[#101B2D]">
-            <div className="text-xs font-medium text-[#247BFA]">
-              Synthesizing scientific response...
+          <div className="max-w-[90%] space-y-2 rounded-2xl border border-[#247BFA]/30 bg-[#F5F7FA] p-4 dark:border-[#247BFA]/40 dark:bg-[#101B2D]">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#247BFA]">
+              <span>
+                {streamingText
+                  ? 'Streaming scientific synthesis...'
+                  : 'Synthesizing scientific response...'}
+              </span>
+              <button
+                type="button"
+                onClick={handleStopStreaming}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+                <span>Stop</span>
+              </button>
             </div>
-            <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-[#DCE3ED] dark:bg-[#233552]" />
-            <div className="h-2.5 w-1/2 animate-pulse rounded-full bg-[#DCE3ED] dark:bg-[#233552]" />
+            {streamingText ? (
+              <div className="whitespace-pre-line text-xs leading-relaxed text-[#101B2D] dark:text-[#F5F7FA]">
+                {streamingText}
+              </div>
+            ) : (
+              <>
+                <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-[#DCE3ED] dark:bg-[#233552]" />
+                <div className="h-2.5 w-1/2 animate-pulse rounded-full bg-[#DCE3ED] dark:bg-[#233552]" />
+              </>
+            )}
           </div>
         )}
         <div ref={bottomRef} />
       </div>
 
       {error && (
-        <div className="mx-4 mb-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
-          {error}
+        <div className="mx-4 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
+          <span className="flex-1">{error}</span>
+          {lastFailedPrompt && (
+            <button
+              type="button"
+              onClick={() => void submitMessage(lastFailedPrompt, false)}
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-800"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Retry</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -460,14 +599,26 @@ export function PharmacologyChatDrawer({
           className="h-10 flex-1 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 text-xs text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA] dark:focus:bg-[#15233A]"
         />
 
-        <button
-          type="submit"
-          disabled={loading || (!input.trim() && !attachedFile)}
-          aria-label="Send message"
-          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#247BFA] text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
-        >
-          <Send className="h-4 w-4" />
-        </button>
+        {loading ? (
+          <button
+            type="button"
+            onClick={handleStopStreaming}
+            aria-label="Stop generation"
+            title="Stop generation"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white transition-colors hover:bg-rose-700"
+          >
+            <Square className="h-4 w-4 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!input.trim() && !attachedFile}
+            aria-label="Send message"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#247BFA] text-white transition-colors hover:bg-[#1A68DE] disabled:opacity-50"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        )}
       </form>
     </aside>
   );

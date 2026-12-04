@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { APP_VERSION } from '../utils/appVersion.ts';
 import { MolecularALogo } from './MolecularALogo.tsx';
 
 interface SplashScreenProps {
@@ -101,7 +102,7 @@ export function SplashScreen({
           <span className="text-xs font-medium text-[#AAB5C4]">Apotheca Intelligence Platform</span>
         )}
         <span className="font-mono text-[11px] tabular-nums text-[#6C7D96]">
-          Version 2.5.0 · Tap anywhere to continue
+          Version {APP_VERSION} · Tap anywhere to continue
         </span>
       </div>
     </div>

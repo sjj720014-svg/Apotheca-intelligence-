@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   Scale,
   Search,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import type {
   ClinicalTrialItem,
@@ -85,14 +86,27 @@ export function ClinicalModulesView({
     [authToken]
   );
 
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const handleLoadMonograph = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!monographInput.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setMonographLoading(true);
     setMonographError(null);
     try {
       const res = await fetch('/api/drugs/monograph', {
         method: 'POST',
+        signal: controller.signal,
         headers: authHeaders,
         body: JSON.stringify({ drugName: monographInput.trim(), modelMode }),
       });
@@ -100,8 +114,11 @@ export function ClinicalModulesView({
       if (!res.ok) throw new Error(json.error || 'Monograph generation failed');
       setMonograph(json.monograph);
     } catch (err) {
-      setMonographError(err instanceof Error ? err.message : 'Monograph lookup failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setMonographError(err instanceof Error ? err.message : 'Monograph lookup failed');
+      }
     } finally {
+      abortRef.current = null;
       setMonographLoading(false);
     }
   };
@@ -116,11 +133,16 @@ export function ClinicalModulesView({
       setCompareError('Enter at least 2 medications separated by commas.');
       return;
     }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setCompareLoading(true);
     setCompareError(null);
     try {
       const res = await fetch('/api/drugs/compare', {
         method: 'POST',
+        signal: controller.signal,
         headers: authHeaders,
         body: JSON.stringify({
           drugs,
@@ -132,8 +154,11 @@ export function ClinicalModulesView({
       if (!res.ok) throw new Error(json.error || 'Multi-drug comparison failed');
       setComparison(json.comparison);
     } catch (err) {
-      setCompareError(err instanceof Error ? err.message : 'Comparison failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setCompareError(err instanceof Error ? err.message : 'Comparison failed');
+      }
     } finally {
+      abortRef.current = null;
       setCompareLoading(false);
     }
   };
@@ -141,11 +166,16 @@ export function ClinicalModulesView({
   const handleSearchTrials = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trialsQuery.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setTrialsLoading(true);
     setTrialsError(null);
     try {
       const res = await fetch('/api/trials/search', {
         method: 'POST',
+        signal: controller.signal,
         headers: authHeaders,
         body: JSON.stringify({ query: trialsQuery.trim(), maxResults: 12 }),
       });
@@ -154,8 +184,11 @@ export function ClinicalModulesView({
       setTrialsList(json.trials ?? []);
       setSelectedTrial(json.trials?.[0] ?? null);
     } catch (err) {
-      setTrialsError(err instanceof Error ? err.message : 'Trial search failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setTrialsError(err instanceof Error ? err.message : 'Trial search failed');
+      }
     } finally {
+      abortRef.current = null;
       setTrialsLoading(false);
     }
   };
@@ -163,11 +196,16 @@ export function ClinicalModulesView({
   const handleAnalyzeToxicology = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!toxInput.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setToxLoading(true);
     setToxError(null);
     try {
       const res = await fetch('/api/toxicology/analyze', {
         method: 'POST',
+        signal: controller.signal,
         headers: authHeaders,
         body: JSON.stringify({ substance: toxInput.trim(), modelMode }),
       });
@@ -175,8 +213,11 @@ export function ClinicalModulesView({
       if (!res.ok) throw new Error(json.error || 'Toxicology analysis failed');
       setToxProfile(json.profile);
     } catch (err) {
-      setToxError(err instanceof Error ? err.message : 'Toxicology lookup failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setToxError(err instanceof Error ? err.message : 'Toxicology lookup failed');
+      }
     } finally {
+      abortRef.current = null;
       setToxLoading(false);
     }
   };
@@ -277,14 +318,26 @@ export function ClinicalModulesView({
                 className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
               />
             </div>
-            <button
-              type="submit"
-              disabled={monographLoading}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span>{monographLoading ? 'Synthesizing Monograph...' : 'Generate Monograph'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={monographLoading}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span>{monographLoading ? 'Synthesizing Monograph...' : 'Generate Monograph'}</span>
+              </button>
+              {monographLoading && (
+                <button
+                  type="button"
+                  aria-label="Cancel monograph lookup"
+                  onClick={() => abortRef.current?.abort()}
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-3 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </form>
 
           {monographError && (
@@ -445,15 +498,25 @@ export function ClinicalModulesView({
                 className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
               />
             </div>
-            <div className="lg:col-span-2">
+            <div className="flex items-center gap-1.5 lg:col-span-2">
               <button
                 type="submit"
                 disabled={compareLoading}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-4 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
               >
                 <Scale className="h-3.5 w-3.5" />
                 <span>{compareLoading ? 'Comparing...' : 'Compare'}</span>
               </button>
+              {compareLoading && (
+                <button
+                  type="button"
+                  aria-label="Cancel drug comparison"
+                  onClick={() => abortRef.current?.abort()}
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-2.5 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </form>
 
@@ -791,14 +854,26 @@ export function ClinicalModulesView({
                 className="min-h-[42px] w-full rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3.5 py-2 text-sm text-[#101B2D] focus:border-[#247BFA] focus:bg-white focus:outline-none dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:focus:bg-[#101B2D]"
               />
             </div>
-            <button
-              type="submit"
-              disabled={toxLoading}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              <span>{toxLoading ? 'Analyzing Safety Literature...' : 'Analyze Toxicology'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={toxLoading}
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#247BFA] px-5 text-xs font-semibold text-white hover:bg-[#1A68DE] disabled:opacity-50"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                <span>{toxLoading ? 'Analyzing Safety Literature...' : 'Analyze Toxicology'}</span>
+              </button>
+              {toxLoading && (
+                <button
+                  type="button"
+                  aria-label="Cancel toxicology analysis"
+                  onClick={() => abortRef.current?.abort()}
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-rose-300 bg-rose-50 px-3 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </form>
 
           {toxError && (

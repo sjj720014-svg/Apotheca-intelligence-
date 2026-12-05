@@ -1053,7 +1053,7 @@ export async function fetchGroundedGuidelinesAndUpdates(
 }> {
   const checkedAt = new Date().toISOString();
   try {
-    const ai = getAiClient();
+    const ai = getAiClient(20000);
     const prompt = `Search for the latest verified clinical practice guidelines, EMA/FDA regulatory approvals, safety alerts, and recent major scientific discoveries regarding:
 Medication: ${medication}
 Disease/Topic: ${disease}

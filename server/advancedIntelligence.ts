@@ -108,7 +108,7 @@ export async function buildCitationIntegrityReport(
     };
   }
 
-  const ai = getAiClient();
+  const ai = getAiClient(18000);
   const candidateClaims = [
     ...comparison.establishedFacts.slice(0, 4),
     ...comparison.uncertaintiesAndPreliminary.slice(0, 3),
@@ -250,7 +250,7 @@ export async function runAiResearchCritic(
   modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<CriticAuditReport> {
   const auditedAt = new Date().toISOString();
-  const ai = getAiClient();
+  const ai = getAiClient(18000);
 
   const payload = {
     query,
@@ -394,7 +394,7 @@ export async function buildDrugKnowledgeGraph(
   modelMode: GeminiModelMode = DEFAULT_GEMINI_MODEL
 ): Promise<KnowledgeGraphData> {
   const generatedAt = new Date().toISOString();
-  const ai = getAiClient();
+  const ai = getAiClient(18000);
 
   const context = {
     medication,

@@ -8,6 +8,45 @@ export function isClientAbortError(err: unknown): boolean {
   return false;
 }
 
+export function isGatewayTransientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+export function parseSseChunks(
+  buffer: string,
+  flushRemaining = false
+): { events: string[]; rest: string } {
+  const events: string[] = [];
+  const parts = buffer.split(/\r?\n\r?\n/);
+  const tail = parts.pop() ?? '';
+
+  const pushFrameData = (frame: string) => {
+    const trimmedFrame = frame.trim();
+    if (!trimmedFrame) return;
+    const dataLines: string[] = [];
+    for (const line of frame.split(/\r?\n/)) {
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length > 0) {
+      const joined = dataLines.join('\n').trim();
+      if (joined) events.push(joined);
+    }
+  };
+
+  for (const part of parts) {
+    pushFrameData(part);
+  }
+
+  if (flushRemaining) {
+    pushFrameData(tail);
+    return { events, rest: '' };
+  }
+
+  return { events, rest: tail };
+}
+
 export async function safeParseJsonResponse<T = Record<string, unknown>>(
   res: Response,
   fallbackError = 'Unexpected server response'
@@ -18,6 +57,11 @@ export async function safeParseJsonResponse<T = Record<string, unknown>>(
 
   if (!trimmed) {
     if (!res.ok) {
+      if (isGatewayTransientStatus(res.status)) {
+        throw new Error(
+          `${fallbackError} — AI gateway temporarily timed out or is restarting (HTTP ${res.status}). Please retry in a few seconds.`
+        );
+      }
       throw new Error(`${fallbackError} (HTTP ${res.status})`);
     }
     return {} as T;
@@ -31,7 +75,7 @@ export async function safeParseJsonResponse<T = Record<string, unknown>>(
     trimmed.startsWith('<');
 
   if (looksHtml) {
-    if (res.status === 502 || res.status === 503 || res.status === 504) {
+    if (isGatewayTransientStatus(res.status)) {
       throw new Error(
         `AI service gateway temporarily timed out or is restarting (HTTP ${res.status}). Please retry in a few seconds.`
       );
@@ -45,6 +89,11 @@ export async function safeParseJsonResponse<T = Record<string, unknown>>(
     return JSON.parse(trimmed) as T;
   } catch {
     if (!res.ok) {
+      if (isGatewayTransientStatus(res.status)) {
+        throw new Error(
+          `${fallbackError} — AI gateway temporarily timed out or is restarting (HTTP ${res.status}). Please retry in a few seconds.`
+        );
+      }
       throw new Error(`${fallbackError} (HTTP ${res.status}): ${trimmed.slice(0, 140)}`);
     }
     throw new Error(`${fallbackError}: invalid JSON response from server.`);

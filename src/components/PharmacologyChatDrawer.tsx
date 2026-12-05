@@ -15,7 +15,13 @@ import {
   X,
 } from 'lucide-react';
 import type { ChatMessage, GeminiModelMode } from '../types/apotheca.ts';
-import { isClientAbortError, readApiJson, safeParseJsonResponse } from '../utils/apiClient.ts';
+import {
+  isClientAbortError,
+  isGatewayTransientStatus,
+  parseSseChunks,
+  readApiJson,
+  safeParseJsonResponse,
+} from '../utils/apiClient.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
 import { MolecularALogo } from './MolecularALogo.tsx';
 
@@ -163,25 +169,32 @@ export function PharmacologyChatDrawer({
 
     let accumulated = '';
     const runNonStreamingFallback = async () => {
-      const fallbackRes = await fetch('/api/chat', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({
-          projectId,
-          message: composed.slice(0, 7900),
-          modelMode,
-        }),
-      });
-      const fallbackJson = await readApiJson<{ messages?: ChatMessage[] }>(
-        fallbackRes,
-        'Chat request failed'
-      );
-      if (Array.isArray(fallbackJson.messages)) {
-        setMessages(fallbackJson.messages);
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const fallbackRes = await fetch('/api/chat', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({
+            projectId,
+            message: composed.slice(0, 7900),
+            modelMode,
+          }),
+        });
+        if (isGatewayTransientStatus(fallbackRes.status) && attempt === 1) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        const fallbackJson = await readApiJson<{ messages?: ChatMessage[] }>(
+          fallbackRes,
+          'Chat request failed'
+        );
+        if (Array.isArray(fallbackJson.messages)) {
+          setMessages(fallbackJson.messages);
+        }
+        return;
       }
     };
 
@@ -236,41 +249,43 @@ export function PharmacologyChatDrawer({
       let buffer = '';
       let streamCompleted = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() ?? '';
-
-        for (const frame of frames) {
-          for (const line of frame.split('\n')) {
-            if (!line.startsWith('data:')) continue;
-            const payloadStr = line.slice(5).trim();
-            if (!payloadStr) continue;
-            let evt: {
-              type?: string;
-              text?: string;
-              messages?: ChatMessage[];
-              error?: string;
-            };
-            try {
-              evt = JSON.parse(payloadStr);
-            } catch {
-              continue;
-            }
-            if (evt.type === 'delta' && typeof evt.text === 'string') {
-              accumulated += evt.text;
-              setStreamingText(accumulated);
-            } else if (evt.type === 'done' && Array.isArray(evt.messages)) {
-              setMessages(evt.messages);
-              setStreamingText('');
-              streamCompleted = true;
-            } else if (evt.type === 'error') {
-              throw new Error(evt.error || 'Chat stream failed');
-            }
+      const processChatEvents = (events: string[]) => {
+        for (const payloadStr of events) {
+          let evt: {
+            type?: string;
+            text?: string;
+            messages?: ChatMessage[];
+            error?: string;
+          };
+          try {
+            evt = JSON.parse(payloadStr);
+          } catch {
+            continue;
+          }
+          if (evt.type === 'delta' && typeof evt.text === 'string') {
+            accumulated += evt.text;
+            setStreamingText(accumulated);
+          } else if (evt.type === 'done' && Array.isArray(evt.messages)) {
+            setMessages(evt.messages);
+            setStreamingText('');
+            streamCompleted = true;
+          } else if (evt.type === 'error') {
+            throw new Error(evt.error || 'Chat stream failed');
           }
         }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          const flushed = parseSseChunks(buffer + decoder.decode(), true);
+          processChatEvents(flushed.events);
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const parsedFrames = parseSseChunks(buffer, false);
+        buffer = parsedFrames.rest;
+        processChatEvents(parsedFrames.events);
       }
 
       if (!streamCompleted) {

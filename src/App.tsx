@@ -78,7 +78,13 @@ import {
   sendConnectMessageApi,
   type QueuedConnectMessage,
 } from './utils/connectClient.ts';
-import { isClientAbortError, readApiJson, safeParseJsonResponse } from './utils/apiClient.ts';
+import {
+  isClientAbortError,
+  isGatewayTransientStatus,
+  parseSseChunks,
+  readApiJson,
+  safeParseJsonResponse,
+} from './utils/apiClient.ts';
 import {
   applyAppUpdateNow,
   checkForAppUpdatesNow,
@@ -353,6 +359,7 @@ export default function App() {
   const diagnosticsOpenRef = useRef(false);
   const authTokenRef = useRef<string | null>(null);
   const researchAbortRef = useRef<AbortController | null>(null);
+  const activeResearchJobIdRef = useRef<string | null>(null);
   const projectsRef = useRef<ResearchProject[]>([]);
   const activeProjectRef = useRef<ResearchProject | null>(null);
   const navStateRef = useRef<Omit<AppHistoryState, 'depth'>>({
@@ -913,7 +920,21 @@ export default function App() {
     }
   }, [activeProject, authToken]);
 
-  // SSE Live Streaming Research Pipeline
+  const cancelActiveResearchRequest = useCallback(() => {
+    const jobId = activeResearchJobIdRef.current;
+    activeResearchJobIdRef.current = null;
+    researchAbortRef.current?.abort();
+    researchAbortRef.current = null;
+    if (jobId) {
+      void fetch(`/api/research/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        keepalive: true,
+        headers: authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : undefined,
+      }).catch(() => {});
+    }
+  }, []);
+
+  // SSE Live Streaming Research Pipeline with Async Job & Non-Streaming Fallback
   const handleRunUnifiedResearch = async (e?: React.FormEvent, overrideQuery?: string) => {
     e?.preventDefault();
     const targetQuery = (overrideQuery ?? queryInput).trim();
@@ -922,7 +943,7 @@ export default function App() {
       return;
     }
 
-    researchAbortRef.current?.abort();
+    cancelActiveResearchRequest();
     const controller = new AbortController();
     researchAbortRef.current = controller;
 
@@ -938,106 +959,266 @@ export default function App() {
       timestamp: new Date().toISOString(),
     });
 
-    const runNonStreamingResearchFallback = async (): Promise<{
+    const sleepAbortable = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
+
+    const runBlockingResearchFallback = async (): Promise<{
       project: ResearchProject;
       snapshots: ProjectSnapshot[];
     }> => {
       setProgressEvent({
         stage: 'analyzing',
         label: 'Completing Multi-Database Synthesis',
-        detail: 'Using direct non-streaming research fallback endpoint...',
+        detail: 'Running direct research fallback endpoint...',
         progressPercent: 55,
         timestamp: new Date().toISOString(),
       });
-      const fallbackRes = await fetch('/api/research/run', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ query: targetQuery, modelMode }),
-      });
-      const json = await readApiJson<{ project: ResearchProject; snapshots?: ProjectSnapshot[] }>(
-        fallbackRes,
-        'Unified research pipeline failed'
-      );
-      if (!json.project) {
-        throw new Error('Research execution did not return a project.');
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const fallbackRes = await fetch('/api/research/run', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ query: targetQuery, modelMode }),
+        });
+        if (isGatewayTransientStatus(fallbackRes.status) && attempt === 1) {
+          await sleepAbortable(900);
+          continue;
+        }
+        const json = await readApiJson<{ project: ResearchProject; snapshots?: ProjectSnapshot[] }>(
+          fallbackRes,
+          'Unified research pipeline failed'
+        );
+        if (!json.project) {
+          throw new Error('Research execution did not return a project.');
+        }
+        return {
+          project: json.project,
+          snapshots: json.snapshots ?? [],
+        };
       }
-      return {
-        project: json.project,
-        snapshots: json.snapshots ?? [],
-      };
+      throw new Error('Unified research pipeline timed out. Please retry.');
+    };
+
+    const pollResearchJob = async (
+      jobId: string
+    ): Promise<{
+      project: ResearchProject;
+      snapshots: ProjectSnapshot[];
+    }> => {
+      activeResearchJobIdRef.current = jobId;
+      let consecutiveTransient = 0;
+
+      while (!controller.signal.aborted) {
+        await sleepAbortable(1000);
+        let statusRes: Response;
+        try {
+          statusRes = await fetch(`/api/research/jobs/${encodeURIComponent(jobId)}`, {
+            method: 'GET',
+            signal: controller.signal,
+            cache: 'no-store',
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          });
+        } catch (netErr) {
+          if (isClientAbortError(netErr)) throw netErr;
+          consecutiveTransient++;
+          if (consecutiveTransient >= 4) throw netErr;
+          continue;
+        }
+
+        if (isGatewayTransientStatus(statusRes.status)) {
+          consecutiveTransient++;
+          if (consecutiveTransient >= 4) {
+            await readApiJson(statusRes, 'Unified research pipeline failed');
+          }
+          continue;
+        }
+        if (statusRes.status === 404) {
+          // Server restarted or job expired mid-flight: recover transparently
+          return runBlockingResearchFallback();
+        }
+        consecutiveTransient = 0;
+        const statusJson = await readApiJson<{
+          status: 'running' | 'completed' | 'failed' | 'cancelled';
+          progress?: ResearchProgressEvent;
+          project?: ResearchProject;
+          snapshots?: ProjectSnapshot[];
+          error?: string;
+        }>(statusRes, 'Unified research pipeline failed');
+
+        if (statusJson.progress) {
+          setProgressEvent(statusJson.progress);
+        }
+        if (statusJson.status === 'completed' && statusJson.project) {
+          return {
+            project: statusJson.project,
+            snapshots: statusJson.snapshots ?? [],
+          };
+        }
+        if (statusJson.status === 'failed') {
+          throw new Error(statusJson.error || 'Unified research pipeline failed');
+        }
+        if (statusJson.status === 'cancelled') {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+      }
+      throw new DOMException('Aborted', 'AbortError');
+    };
+
+    const runResilientFallback = async (
+      knownJobId: string | null
+    ): Promise<{
+      project: ResearchProject;
+      snapshots: ProjectSnapshot[];
+    }> => {
+      if (knownJobId) {
+        return pollResearchJob(knownJobId);
+      }
+      try {
+        const startJobRes = await fetch('/api/research/jobs', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ query: targetQuery, modelMode }),
+        });
+        if (startJobRes.ok) {
+          const jobStartJson = await safeParseJsonResponse<{
+            serverlessMode?: boolean;
+            jobId?: string;
+            progress?: ResearchProgressEvent;
+          }>(startJobRes, 'Unified research pipeline failed');
+          if (!jobStartJson.serverlessMode && jobStartJson.jobId) {
+            if (jobStartJson.progress) {
+              setProgressEvent(jobStartJson.progress);
+            }
+            return pollResearchJob(jobStartJson.jobId);
+          }
+        } else if (
+          startJobRes.status === 400 ||
+          startJobRes.status === 401 ||
+          startJobRes.status === 402 ||
+          startJobRes.status === 429
+        ) {
+          await readApiJson(startJobRes, 'Unified research pipeline failed');
+        }
+      } catch (err) {
+        if (isClientAbortError(err)) throw err;
+        // Fall through to direct non-streaming execution
+      }
+      return runBlockingResearchFallback();
     };
 
     try {
       let finalProject: ResearchProject | null = null;
       let finalSnapshots: ProjectSnapshot[] = [];
+      let streamJobId: string | null = null;
 
-      const res = await fetch('/api/research/stream', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify({ query: targetQuery, modelMode }),
-      });
+      let res: Response | null = null;
+      try {
+        res = await fetch('/api/research/stream', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({ query: targetQuery, modelMode }),
+        });
+      } catch (streamNetErr) {
+        if (isClientAbortError(streamNetErr)) throw streamNetErr;
+        res = null;
+      }
 
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !res.body || !contentType.includes('text/event-stream')) {
-        if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 404 || res.status === 429) {
+      const contentType = res?.headers.get('content-type') || '';
+      if (!res || !res.ok || !res.body || !contentType.includes('text/event-stream')) {
+        if (
+          res &&
+          (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 404 || res.status === 429)
+        ) {
           await readApiJson(res, 'Unified research pipeline failed');
         }
-        const fallback = await runNonStreamingResearchFallback();
+        const fallback = await runResilientFallback(null);
         finalProject = fallback.project;
         finalSnapshots = fallback.snapshots;
       } else {
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        let terminalStreamError = false;
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          const chunks = buffer.split('\n\n');
-          buffer = chunks.pop() || '';
-
-          for (const chunk of chunks) {
-            const lines = chunk.split('\n');
-            for (const line of lines) {
-              if (!line.startsWith('data:')) continue;
-              const jsonStr = line.slice(5).trim();
-              if (!jsonStr) continue;
-              let parsed: {
-                type: 'progress' | 'complete' | 'error';
-                event?: ResearchProgressEvent;
-                project?: ResearchProject;
-                snapshots?: ProjectSnapshot[];
-                error?: string;
-              };
-              try {
-                parsed = JSON.parse(jsonStr);
-              } catch {
-                continue;
-              }
-              if (parsed.type === 'progress' && parsed.event) {
-                setProgressEvent(parsed.event);
-              } else if (parsed.type === 'error') {
-                throw new Error(parsed.error || 'Research execution failed');
-              } else if (parsed.type === 'complete' && parsed.project) {
-                finalProject = parsed.project;
-                finalSnapshots = parsed.snapshots ?? [];
-              }
+        const processEvents = (events: string[]) => {
+          for (const jsonStr of events) {
+            let parsed: {
+              type: 'job' | 'progress' | 'complete' | 'error';
+              jobId?: string;
+              event?: ResearchProgressEvent;
+              project?: ResearchProject;
+              snapshots?: ProjectSnapshot[];
+              error?: string;
+            };
+            try {
+              parsed = JSON.parse(jsonStr);
+            } catch {
+              continue;
             }
+            if (parsed.type === 'job' && parsed.jobId) {
+              streamJobId = parsed.jobId;
+              activeResearchJobIdRef.current = parsed.jobId;
+            } else if (parsed.type === 'progress' && parsed.event) {
+              setProgressEvent(parsed.event);
+            } else if (parsed.type === 'error') {
+              terminalStreamError = true;
+              throw new Error(parsed.error || 'Research execution failed');
+            } else if (parsed.type === 'complete' && parsed.project) {
+              finalProject = parsed.project;
+              finalSnapshots = parsed.snapshots ?? [];
+            }
+          }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              const flushed = parseSseChunks(buffer + decoder.decode(), true);
+              processEvents(flushed.events);
+              break;
+            }
+            buffer += decoder.decode(value, { stream: true });
+            const parsedChunks = parseSseChunks(buffer, false);
+            buffer = parsedChunks.rest;
+            processEvents(parsedChunks.events);
+          }
+        } catch (streamErr) {
+          if (isClientAbortError(streamErr) || terminalStreamError) throw streamErr;
+          if (!finalProject) {
+            const recovered = await runResilientFallback(streamJobId);
+            finalProject = recovered.project;
+            finalSnapshots = recovered.snapshots;
           }
         }
 
         if (!finalProject) {
-          const fallback = await runNonStreamingResearchFallback();
+          const fallback = await runResilientFallback(streamJobId);
           finalProject = fallback.project;
           finalSnapshots = fallback.snapshots;
         }
@@ -1055,6 +1236,7 @@ export default function App() {
       }
       setResearchError(err instanceof Error ? err.message : 'Research execution failed');
     } finally {
+      activeResearchJobIdRef.current = null;
       if (researchAbortRef.current === controller) {
         researchAbortRef.current = null;
         setResearchLoading(false);
@@ -1903,8 +2085,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          researchAbortRef.current?.abort();
-                          researchAbortRef.current = null;
+                          cancelActiveResearchRequest();
                           setResearchLoading(false);
                         }}
                         className="inline-flex h-11 items-center justify-center rounded-xl border border-[#DCE3ED] px-4 text-xs font-semibold text-[#101B2D] hover:bg-[#F5F7FA] dark:border-[#233552] dark:text-[#F5F7FA]"

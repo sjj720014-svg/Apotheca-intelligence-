@@ -14,6 +14,7 @@ import type {
   HumanizerStyle,
   MonitorFrequency,
   MonitorTargetType,
+  ProjectSnapshot,
   PubMedStudy,
   ReportConfig,
   ResearchMonitor,
@@ -232,6 +233,24 @@ function throwIfResearchAborted(signal?: AbortSignal): void {
   }
 }
 
+async function withStageBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number,
+  fallback: () => T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback()), budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function executeUnifiedResearch(
   query: string,
   modelMode: GeminiModelMode,
@@ -269,12 +288,86 @@ async function executeUnifiedResearch(
     25
   );
 
+  const nowIso = new Date().toISOString();
   let [litRes, pubchemRes, trialsRes, fdaRes, dailymedRes, groundedRes] = await Promise.all([
-    searchMultiDatabaseLiterature(entities.pubmedQuery || query, 8),
-    fetchPubChemCompound(entities.pubchemLookupName || medSearch),
-    searchClinicalTrials(entities.clinicalTrialsQuery || medSearch, 8),
-    fetchOpenFdaData(medSearch),
-    fetchDailyMedInfo(medSearch),
+    withStageBudget(searchMultiDatabaseLiterature(entities.pubmedQuery || query, 8), 11_500, () => ({
+      studies: [],
+      duplicateCount: 0,
+      crossrefChecks: [],
+      statuses: [
+        {
+          source: 'PubMed / Europe PMC',
+          status: 'unavailable' as const,
+          count: 0,
+          message: 'Literature retrieval exceeded stage time budget.',
+          checkedAt: nowIso,
+        },
+      ],
+    })),
+    withStageBudget(fetchPubChemCompound(entities.pubchemLookupName || medSearch), 10_000, () => ({
+      found: false,
+      cid: null,
+      compoundName: medSearch,
+      iupacName: null,
+      molecularFormula: null,
+      molecularWeight: null,
+      canonicalSmiles: null,
+      isomericSmiles: null,
+      inChIKey: null,
+      xLogP: null,
+      tpsa: null,
+      hBondDonors: null,
+      hBondAcceptors: null,
+      rotatableBonds: null,
+      complexity: null,
+      heavyAtomCount: null,
+      pubchemUrl: null,
+      structureImageUrl: null,
+      coordinateDimension: 'none' as const,
+      atoms: [],
+      bonds: [],
+      analogues: [],
+      unavailableReason: 'PubChem request exceeded stage time budget.',
+      status: {
+        source: 'PubChem (NIH/NCBI)',
+        status: 'unavailable' as const,
+        count: 0,
+        message: 'PubChem request exceeded stage time budget.',
+        checkedAt: nowIso,
+      },
+    })),
+    withStageBudget(searchClinicalTrials(entities.clinicalTrialsQuery || medSearch, 8), 10_000, () => ({
+      trials: [],
+      status: {
+        source: 'ClinicalTrials.gov API v2',
+        status: 'unavailable' as const,
+        count: 0,
+        message: 'ClinicalTrials.gov request exceeded stage time budget.',
+        checkedAt: nowIso,
+      },
+    })),
+    withStageBudget(fetchOpenFdaData(medSearch), 10_000, () => ({
+      approvals: [],
+      recalls: [],
+      labelHighlights: null,
+      status: {
+        source: 'OpenFDA (FDA.gov)',
+        status: 'unavailable' as const,
+        count: 0,
+        message: 'OpenFDA request exceeded stage time budget.',
+        checkedAt: nowIso,
+      },
+    })),
+    withStageBudget(fetchDailyMedInfo(medSearch), 9_000, () => ({
+      spls: [],
+      status: {
+        source: 'DailyMed (NIH NLM)',
+        status: 'unavailable' as const,
+        count: 0,
+        message: 'DailyMed request exceeded stage time budget.',
+        checkedAt: nowIso,
+      },
+    })),
     fetchGroundedGuidelinesAndUpdates(entities.medication, entities.disease, query, modelMode),
   ]);
   throwIfResearchAborted(signal);
@@ -284,11 +377,11 @@ async function executeUnifiedResearch(
       entities.disease && entities.disease !== 'General Pharmacotherapy'
         ? `${medSearch} ${entities.disease}`
         : medSearch;
-    const retryLit = await searchMultiDatabaseLiterature(fallbackTerm, 8);
+    const retryLit = await withStageBudget(searchMultiDatabaseLiterature(fallbackTerm, 8), 8_000, () => litRes);
     if (retryLit.studies.length > 0) {
       litRes = retryLit;
     } else if (fallbackTerm !== medSearch) {
-      const medOnlyLit = await searchMultiDatabaseLiterature(medSearch, 8);
+      const medOnlyLit = await withStageBudget(searchMultiDatabaseLiterature(medSearch, 8), 8_000, () => litRes);
       if (medOnlyLit.studies.length > 0) litRes = medOnlyLit;
     }
   }
@@ -309,18 +402,6 @@ async function executeUnifiedResearch(
     groundedRes.status,
   ];
 
-  emit(
-    'analyzing',
-    'Analyzing Evidence & Medicinal Chemistry',
-    'Ranking studies by methodological rigor and extracting functional-group SAR & pharmacokinetic relationships.',
-    62
-  );
-
-  const [evidenceComparison, drugStructure] = await Promise.all([
-    analyzeEvidenceComparison(query, litRes.studies, sourcesStatus, modelMode),
-    analyzeDrugStructureAndSAR(pubchemRes, fdaRes.labelHighlights, litRes.studies, modelMode),
-  ]);
-
   const regulatoryAndSafety: ResearchProjectData['regulatoryAndSafety'] = {
     fdaApprovals: fdaRes.approvals,
     fdaRecalls: fdaRes.recalls,
@@ -330,20 +411,28 @@ async function executeUnifiedResearch(
   };
 
   emit(
-    'generating',
-    'Verifying Claims & Building Knowledge Graph',
-    'Cross-checking DOI retraction status, per-claim support, and Drug Knowledge Graph relationships.',
-    80
+    'analyzing',
+    'Analyzing Evidence & Medicinal Chemistry',
+    'Ranking studies by methodological rigor and extracting functional-group SAR & pharmacokinetic relationships.',
+    62
   );
 
-  const [citationIntegrity, knowledgeGraph] = await Promise.all([
+  // Overlap Stage 3 (evidence + SAR) directly into Stage 4 (citation integrity + knowledge graph)
+  // so whichever branch finishes first immediately starts its downstream verification pass.
+  const evidencePromise = analyzeEvidenceComparison(query, litRes.studies, sourcesStatus, modelMode);
+  const structurePromise = analyzeDrugStructureAndSAR(pubchemRes, fdaRes.labelHighlights, litRes.studies, modelMode);
+
+  const citationPromise = evidencePromise.then((evidenceComparison) =>
     buildCitationIntegrityReport(
       query,
       litRes.studies,
       evidenceComparison,
       litRes.duplicateCount,
       modelMode
-    ),
+    )
+  );
+
+  const knowledgeGraphPromise = structurePromise.then((drugStructure) =>
     buildDrugKnowledgeGraph(
       entities.medication,
       entities.disease,
@@ -351,18 +440,20 @@ async function executeUnifiedResearch(
       drugStructure,
       litRes.studies,
       modelMode
-    ),
-  ]);
-  evidenceComparison.citationIntegrity = citationIntegrity;
-
-  emit(
-    'auditing',
-    'AI Research Critic Quality Assurance',
-    'Running independent second-pass QA evaluation for claim support, bias disclosure, and scientific consistency.',
-    95
+    )
   );
 
-  const criticAudit = await runAiResearchCritic(
+  const [evidenceComparison, drugStructure] = await Promise.all([evidencePromise, structurePromise]);
+  throwIfResearchAborted(signal);
+
+  emit(
+    'generating',
+    'Verifying Claims & Building Knowledge Graph',
+    'Cross-checking DOI retraction status, per-claim support, Drug Knowledge Graph, and running AI QA Critic.',
+    82
+  );
+
+  const criticPromise = runAiResearchCritic(
     query,
     entities.medication,
     groundedRes.executiveSummary,
@@ -370,6 +461,21 @@ async function executeUnifiedResearch(
     drugStructure,
     regulatoryAndSafety,
     modelMode
+  );
+
+  const [citationIntegrity, knowledgeGraph, criticAudit] = await Promise.all([
+    citationPromise,
+    knowledgeGraphPromise,
+    criticPromise,
+  ]);
+  throwIfResearchAborted(signal);
+  evidenceComparison.citationIntegrity = citationIntegrity;
+
+  emit(
+    'auditing',
+    'AI Research Critic Quality Assurance',
+    'Finalizing claim verification, bias disclosures, and dossier consistency checks.',
+    95
   );
 
   emit('completed', 'Research Dossier Verified & Saved', 'All verification checks completed.', 100);
@@ -922,6 +1028,232 @@ app.delete('/api/projects/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+interface ResearchJobRecord {
+  id: string;
+  userId: string | null;
+  query: string;
+  modelMode: GeminiModelMode;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  progress: ResearchProgressEvent;
+  project?: ResearchProject;
+  snapshots?: ProjectSnapshot[];
+  error?: string;
+  httpStatus?: number;
+  createdAt: number;
+  updatedAt: number;
+  lastPolledAt: number;
+  abortController: AbortController;
+  detachTimer?: ReturnType<typeof setTimeout>;
+  listeners: Set<(payload: Record<string, unknown>) => void>;
+}
+
+const activeResearchJobs = new Map<string, ResearchJobRecord>();
+
+function pruneResearchJobs(): void {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, job] of activeResearchJobs.entries()) {
+    if (job.status !== 'running' && job.updatedAt < cutoff) {
+      if (job.detachTimer) clearTimeout(job.detachTimer);
+      activeResearchJobs.delete(id);
+    }
+  }
+  while (activeResearchJobs.size > 40) {
+    const oldestKey = activeResearchJobs.keys().next().value;
+    if (!oldestKey) break;
+    const oldJob = activeResearchJobs.get(oldestKey);
+    if (oldJob?.detachTimer) clearTimeout(oldJob.detachTimer);
+    activeResearchJobs.delete(oldestKey);
+  }
+}
+
+function buildUnifiedResearchProject(
+  query: string,
+  result: Awaited<ReturnType<typeof executeUnifiedResearch>>,
+  userId: string | null
+): { project: ResearchProject; snapshots: ProjectSnapshot[] } {
+  const now = new Date().toISOString();
+  const project: ResearchProject = {
+    id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title:
+      result.medication && result.medication.toLowerCase() !== 'none'
+        ? `${result.medication} — ${result.disease}`
+        : query.slice(0, 80),
+    query,
+    medication: result.medication,
+    disease: result.disease,
+    drugClass: result.drugClass,
+    createdAt: now,
+    updatedAt: now,
+    lastVerifiedAt: now,
+    version: 1,
+    data: result.data,
+  };
+
+  saveProject(project, 'Initial research synthesis created.', userId);
+  emitUserNotification({
+    userId,
+    category: 'ai_activity',
+    severity: 'info',
+    channelId: 'ai_tasks',
+    title: `Research Complete: ${project.title}`,
+    body: `Verified ${project.data.evidenceComparison.studies.length} studies and ${project.data.regulatoryAndSafety.clinicalTrials.length} clinical trials.`,
+    sourceLabel: 'Research Pipeline',
+    deepLink: { type: 'project', projectId: project.id },
+    dedupeKey: `proj_done_${project.id}`,
+  });
+
+  return {
+    project,
+    snapshots: listProjectSnapshots(project.id),
+  };
+}
+
+function startBackgroundResearchJob(
+  query: string,
+  modelMode: GeminiModelMode,
+  userId: string | null
+): ResearchJobRecord {
+  pruneResearchJobs();
+  const nowMs = Date.now();
+  const id = `rjob_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+  const job: ResearchJobRecord = {
+    id,
+    userId,
+    query,
+    modelMode,
+    status: 'running',
+    progress: {
+      stage: 'planning',
+      label: 'Initializing Scientific Pipeline',
+      detail: 'Preparing unified multi-database research execution...',
+      progressPercent: 5,
+      timestamp: new Date().toISOString(),
+    },
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    lastPolledAt: nowMs,
+    abortController: new AbortController(),
+    listeners: new Set(),
+  };
+  activeResearchJobs.set(id, job);
+
+  const notifyListeners = (payload: Record<string, unknown>) => {
+    for (const listener of job.listeners) {
+      try {
+        listener(payload);
+      } catch {
+        // ignore closed listener
+      }
+    }
+  };
+
+  void executeUnifiedResearch(
+    query,
+    modelMode,
+    (event) => {
+      job.progress = event;
+      job.updatedAt = Date.now();
+      notifyListeners({ type: 'progress', event });
+    },
+    job.abortController.signal
+  )
+    .then((result) => {
+      const { project, snapshots } = buildUnifiedResearchProject(query, result, userId);
+      job.status = 'completed';
+      job.project = project;
+      job.snapshots = snapshots;
+      job.updatedAt = Date.now();
+      if (job.detachTimer) {
+        clearTimeout(job.detachTimer);
+        job.detachTimer = undefined;
+      }
+      notifyListeners({ type: 'complete', project, snapshots });
+    })
+    .catch((err) => {
+      const cancelled = isAbortError(err) || job.abortController.signal.aborted;
+      const errMsg = formatGeminiError(err, modelMode);
+      job.status = cancelled ? 'cancelled' : 'failed';
+      job.error = errMsg;
+      job.httpStatus = geminiHttpStatus(err);
+      job.updatedAt = Date.now();
+      if (job.detachTimer) {
+        clearTimeout(job.detachTimer);
+        job.detachTimer = undefined;
+      }
+      notifyListeners({ type: 'error', error: errMsg });
+    });
+
+  return job;
+}
+
+app.post('/api/research/jobs', researchRateLimiter, (req, res) => {
+  const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+  const modelMode = sanitizeModelMode(req.body?.modelMode);
+  if (!query || query.length < 3 || query.length > 2000) {
+    res.status(400).json({ error: 'Please enter a pharmaceutical or clinical research query (3–2000 characters).' });
+    return;
+  }
+  if (process.env.NETLIFY === '1') {
+    res.json({ serverlessMode: true });
+    return;
+  }
+  const job = startBackgroundResearchJob(query, modelMode, req.user?.id ?? null);
+  res.status(202).json({
+    jobId: job.id,
+    status: job.status,
+    progress: job.progress,
+  });
+});
+
+app.get('/api/research/jobs/:jobId', (req, res) => {
+  const job = activeResearchJobs.get(req.params.jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Research job not found or expired.' });
+    return;
+  }
+  const userId = req.user?.id ?? null;
+  if (job.userId && job.userId !== userId) {
+    res.status(403).json({ error: 'Unauthorized access to research job.' });
+    return;
+  }
+  if (job.detachTimer) {
+    clearTimeout(job.detachTimer);
+    job.detachTimer = undefined;
+  }
+  job.lastPolledAt = Date.now();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    jobId: job.id,
+    status: job.status,
+    progress: job.progress,
+    project: job.project,
+    snapshots: job.snapshots,
+    error: job.error,
+    httpStatus: job.httpStatus,
+  });
+});
+
+app.post('/api/research/jobs/:jobId/cancel', (req, res) => {
+  const job = activeResearchJobs.get(req.params.jobId);
+  if (!job) {
+    res.json({ ok: true });
+    return;
+  }
+  const userId = req.user?.id ?? null;
+  if (job.userId && job.userId !== userId) {
+    res.status(403).json({ error: 'Unauthorized access to research job.' });
+    return;
+  }
+  if (job.detachTimer) {
+    clearTimeout(job.detachTimer);
+    job.detachTimer = undefined;
+  }
+  if (job.status === 'running') {
+    job.abortController.abort();
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
   const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
   const modelMode = sanitizeModelMode(req.body?.modelMode);
@@ -935,20 +1267,9 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
-
-  const abortController = new AbortController();
-  const heartbeat = setInterval(() => {
-    if (!res.writableEnded) {
-      res.write(': keepalive\n\n');
-    }
-  }, 12_000);
-
-  res.on('close', () => {
-    clearInterval(heartbeat);
-    if (!res.writableFinished) {
-      abortController.abort();
-    }
-  });
+  if (!res.writableEnded) {
+    res.write(': stream-open\n\n');
+  }
 
   const sendEvent = (payload: Record<string, unknown>) => {
     if (!res.writableEnded) {
@@ -956,59 +1277,72 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
     }
   };
 
-  try {
-    const result = await executeUnifiedResearch(
-      query,
-      modelMode,
-      (event) => {
-        sendEvent({ type: 'progress', event });
-      },
-      abortController.signal
-    );
-    const now = new Date().toISOString();
-    const project: ResearchProject = {
-      id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      title:
-        result.medication && result.medication.toLowerCase() !== 'none'
-          ? `${result.medication} — ${result.disease}`
-          : query.slice(0, 80),
-      query,
-      medication: result.medication,
-      disease: result.disease,
-      drugClass: result.drugClass,
-      createdAt: now,
-      updatedAt: now,
-      lastVerifiedAt: now,
-      version: 1,
-      data: result.data,
-    };
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 4_000);
 
-    saveProject(project, 'Initial research synthesis created.', req.user?.id ?? null);
-    emitUserNotification({
-      userId: req.user?.id ?? null,
-      category: 'ai_activity',
-      severity: 'info',
-      channelId: 'ai_tasks',
-      title: `Research Complete: ${project.title}`,
-      body: `Verified ${project.data.evidenceComparison.studies.length} studies and ${project.data.regulatoryAndSafety.clinicalTrials.length} clinical trials.`,
-      sourceLabel: 'Research Pipeline',
-      deepLink: { type: 'project', projectId: project.id },
-      dedupeKey: `proj_done_${project.id}`,
+  if (process.env.NETLIFY === '1') {
+    const abortController = new AbortController();
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      if (!res.writableFinished) {
+        abortController.abort();
+      }
     });
-    sendEvent({
-      type: 'complete',
-      project,
-      snapshots: listProjectSnapshots(project.id),
-    });
-  } catch (err) {
-    sendEvent({
-      type: 'error',
-      error: formatGeminiError(err, modelMode),
-    });
-  } finally {
-    clearInterval(heartbeat);
-    res.end();
+    try {
+      const result = await executeUnifiedResearch(
+        query,
+        modelMode,
+        (event) => sendEvent({ type: 'progress', event }),
+        abortController.signal
+      );
+      const { project, snapshots } = buildUnifiedResearchProject(query, result, req.user?.id ?? null);
+      sendEvent({ type: 'complete', project, snapshots });
+    } catch (err) {
+      sendEvent({ type: 'error', error: formatGeminiError(err, modelMode) });
+    } finally {
+      clearInterval(heartbeat);
+      res.end();
+    }
+    return;
   }
+
+  const job = startBackgroundResearchJob(query, modelMode, req.user?.id ?? null);
+  sendEvent({ type: 'job', jobId: job.id });
+  sendEvent({ type: 'progress', event: job.progress });
+
+  const cleanupListener = (listener: (payload: Record<string, unknown>) => void) => {
+    job.listeners.delete(listener);
+    clearInterval(heartbeat);
+  };
+
+  const onJobEvent = (payload: Record<string, unknown>) => {
+    sendEvent(payload);
+    if (payload.type === 'complete' || payload.type === 'error') {
+      cleanupListener(onJobEvent);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  };
+
+  job.listeners.add(onJobEvent);
+
+  res.on('close', () => {
+    cleanupListener(onJobEvent);
+    if (!res.writableFinished && job.status === 'running') {
+      // Allow a 15s grace window so mobile/proxy SSE drops can resume via GET /api/research/jobs/:jobId
+      const pollBaseline = job.lastPolledAt;
+      if (job.detachTimer) clearTimeout(job.detachTimer);
+      job.detachTimer = setTimeout(() => {
+        if (job.status === 'running' && job.lastPolledAt === pollBaseline && job.listeners.size === 0) {
+          job.abortController.abort();
+        }
+      }, 15_000);
+    }
+  });
 });
 
 app.post('/api/research/run', researchRateLimiter, async (req, res) => {
@@ -1021,37 +1355,8 @@ app.post('/api/research/run', researchRateLimiter, async (req, res) => {
 
   try {
     const result = await executeUnifiedResearch(query, modelMode);
-    const now = new Date().toISOString();
-    const project: ResearchProject = {
-      id: `proj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      title:
-        result.medication && result.medication.toLowerCase() !== 'none'
-          ? `${result.medication} — ${result.disease}`
-          : query.slice(0, 80),
-      query,
-      medication: result.medication,
-      disease: result.disease,
-      drugClass: result.drugClass,
-      createdAt: now,
-      updatedAt: now,
-      lastVerifiedAt: now,
-      version: 1,
-      data: result.data,
-    };
-
-    saveProject(project, 'Initial research synthesis created.', req.user?.id ?? null);
-    emitUserNotification({
-      userId: req.user?.id ?? null,
-      category: 'ai_activity',
-      severity: 'info',
-      channelId: 'ai_tasks',
-      title: `Research Complete: ${project.title}`,
-      body: `Verified ${project.data.evidenceComparison.studies.length} studies and ${project.data.regulatoryAndSafety.clinicalTrials.length} clinical trials.`,
-      sourceLabel: 'Research Pipeline',
-      deepLink: { type: 'project', projectId: project.id },
-      dedupeKey: `proj_done_${project.id}`,
-    });
-    res.json({ project, snapshots: listProjectSnapshots(project.id) });
+    const { project, snapshots } = buildUnifiedResearchProject(query, result, req.user?.id ?? null);
+    res.json({ project, snapshots });
   } catch (err) {
     res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, modelMode) });
   }
@@ -2171,13 +2476,16 @@ app.post('/api/chat/stream', researchRateLimiter, async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  if (!res.writableEnded) {
+    res.write(': stream-open\n\n');
+  }
 
   const abortController = new AbortController();
   const heartbeat = setInterval(() => {
     if (!res.writableEnded) {
       res.write(': keepalive\n\n');
     }
-  }, 12_000);
+  }, 4_000);
 
   res.on('close', () => {
     clearInterval(heartbeat);
@@ -2380,10 +2688,31 @@ export async function startServer() {
   const distDir = path.resolve(process.cwd(), 'dist');
 
   if (!isProd) {
+    process.env.DISABLE_HMR = process.env.DISABLE_HMR || 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const transformed = await vite.transformRequest('/@vite/client');
+        if (!transformed) return next();
+        const patched = transformed.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR WebSocket disabled */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
@@ -2394,6 +2723,9 @@ export async function startServer() {
   }
 
   const httpServer = http.createServer(app);
+  httpServer.requestTimeout = 300_000;
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
   attachConnectWebSocketServer(httpServer);
 
   httpServer.listen(PORT, '0.0.0.0', () => {

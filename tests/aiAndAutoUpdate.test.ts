@@ -137,20 +137,29 @@ describe('Apotheca Intelligence — Website AI Resilience & Full Auto-Update Sys
   });
 
   it('normalizes /.netlify/functions/api prefix in Netlify serverless wrapper', async () => {
-    const result = (await netlifyMod.handler(
-      {
-        httpMethod: 'GET',
-        path: '/.netlify/functions/api/version',
-        rawUrl: 'https://example.netlify.app/.netlify/functions/api/version',
-        headers: {},
-      } as unknown as Parameters<typeof netlifyMod.handler>[0],
-      {} as Parameters<typeof netlifyMod.handler>[1]
-    )) as { statusCode: number; body: string };
+    const prevNetlify = process.env.NETLIFY;
+    try {
+      const result = (await netlifyMod.handler(
+        {
+          httpMethod: 'GET',
+          path: '/.netlify/functions/api/version',
+          rawUrl: 'https://example.netlify.app/.netlify/functions/api/version',
+          headers: {},
+        } as unknown as Parameters<typeof netlifyMod.handler>[0],
+        {} as Parameters<typeof netlifyMod.handler>[1]
+      )) as { statusCode: number; body: string };
 
-    assert.equal(result.statusCode, 200);
-    const body = JSON.parse(result.body) as { version: string; buildId: string };
-    assert.equal(body.version, versionMod.APP_VERSION);
-    assert.ok(body.buildId.length > 0);
+      assert.equal(result.statusCode, 200);
+      const body = JSON.parse(result.body) as { version: string; buildId: string };
+      assert.equal(body.version, versionMod.APP_VERSION);
+      assert.ok(body.buildId.length > 0);
+    } finally {
+      if (prevNetlify === undefined) {
+        delete process.env.NETLIFY;
+      } else {
+        process.env.NETLIFY = prevNetlify;
+      }
+    }
   });
 
   it('autoApplySafePendingUpdates applies safe patches with checkpoints while leaving high-risk updates approval-gated', async () => {
@@ -209,5 +218,63 @@ describe('Apotheca Intelligence — Website AI Resilience & Full Auto-Update Sys
     const highItem = updateDbMod.getPendingUpdateById('high_risk_test_1');
     assert.equal(safeItem?.status, 'applied');
     assert.equal(highItem?.status, 'pending');
+  });
+
+  it('parseSseChunks handles CRLF framing, keepalive comments, and final buffer flush without dropping events', async () => {
+    const raw =
+      ': stream-open\r\n\r\n' +
+      'data: {"type":"job","jobId":"rjob_1"}\r\n\r\n' +
+      ': keepalive\n\n' +
+      'data: {"type":"complete","ok":true}';
+    const step1 = apiClientMod.parseSseChunks(raw, false);
+    assert.equal(step1.events.length, 1);
+    assert.equal(JSON.parse(step1.events[0]).jobId, 'rjob_1');
+
+    const step2 = apiClientMod.parseSseChunks(step1.rest, true);
+    assert.equal(step2.events.length, 1);
+    assert.equal(JSON.parse(step2.events[0]).type, 'complete');
+    assert.equal(step2.rest, '');
+
+    const empty502 = new Response('', { status: 502 });
+    await assert.rejects(
+      () => apiClientMod.readApiJson(empty502, 'Unified research pipeline failed'),
+      (err: Error) => err.message.includes('HTTP 502') && err.message.includes('gateway')
+    );
+  });
+
+  it('supports background /api/research/jobs lifecycle (validation, 202 acceptance, polling, cancel)', async () => {
+    const badRes = await fetch(`${baseUrl}/api/research/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'ab' }),
+    });
+    assert.equal(badRes.status, 400);
+
+    const startRes = await fetch(`${baseUrl}/api/research/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Ibuprofen mechanism', modelMode: 'gemini-3.1-flash-lite' }),
+    });
+    assert.equal(startRes.status, 202);
+    const startJson = (await startRes.json()) as {
+      jobId: string;
+      status: string;
+      progress: { stage: string };
+    };
+    assert.ok(startJson.jobId.startsWith('rjob_'));
+
+    const pollRes = await fetch(`${baseUrl}/api/research/jobs/${encodeURIComponent(startJson.jobId)}`);
+    assert.equal(pollRes.status, 200);
+    const pollJson = (await pollRes.json()) as { jobId: string; status: string };
+    assert.equal(pollJson.jobId, startJson.jobId);
+
+    const cancelRes = await fetch(
+      `${baseUrl}/api/research/jobs/${encodeURIComponent(startJson.jobId)}/cancel`,
+      { method: 'POST' }
+    );
+    assert.equal(cancelRes.status, 200);
+
+    const missingPoll = await fetch(`${baseUrl}/api/research/jobs/rjob_does_not_exist`);
+    assert.equal(missingPoll.status, 404);
   });
 });

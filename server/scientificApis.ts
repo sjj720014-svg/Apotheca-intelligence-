@@ -59,7 +59,8 @@ function setCached(key: string, value: unknown, ttlMs = 10 * 60 * 1000): void {
 async function fetchJsonWithTimeout(
   url: string,
   cacheTtlMs = 8 * 60 * 1000,
-  timeoutMs = FETCH_TIMEOUT_MS
+  timeoutMs = FETCH_TIMEOUT_MS,
+  maxAttempts = 2
 ): Promise<unknown> {
   const cached = getCached<unknown>(`json:${url}`);
   if (cached !== undefined) return cached;
@@ -69,7 +70,7 @@ async function fetchJsonWithTimeout(
   let lastErr: unknown;
   let retried = false;
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -80,7 +81,7 @@ async function fetchJsonWithTimeout(
           Accept: 'application/json',
         },
       });
-      if ((res.status === 429 || res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) && attempt === 1) {
+      if ((res.status === 429 || res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) && attempt < maxAttempts) {
         retried = true;
         clearTimeout(timer);
         await new Promise((r) => setTimeout(r, 650));
@@ -100,7 +101,7 @@ async function fetchJsonWithTimeout(
       return data;
     } catch (err) {
       lastErr = err;
-      if (attempt === 2) {
+      if (attempt >= maxAttempts) {
         recordExternalApiCall({
           source,
           durationMs: Date.now() - started,
@@ -632,7 +633,7 @@ export async function verifyDoiWithCrossref(doi: string): Promise<CrossrefVerifi
   const now = new Date().toISOString();
   try {
     const url = `https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}?mailto=research@apotheca-ai.local`;
-    const json = (await fetchJsonWithTimeout(url, 30 * 60 * 1000)) as {
+    const json = (await fetchJsonWithTimeout(url, 30 * 60 * 1000, 4500, 1)) as {
       message?: {
         publisher?: string;
         'is-referenced-by-count'?: number;

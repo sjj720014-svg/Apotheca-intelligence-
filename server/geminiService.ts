@@ -41,13 +41,23 @@ interface ModelCooldownEntry {
 }
 
 const modelCooldowns = new Map<string, ModelCooldownEntry>();
+let googleSearchCooldownUntil = 0;
 
 export function clearModelCooldown(model?: string): void {
   if (model) {
     modelCooldowns.delete(model);
   } else {
     modelCooldowns.clear();
+    googleSearchCooldownUntil = 0;
   }
+}
+
+export function isGoogleSearchAvailable(now = Date.now()): boolean {
+  return now >= googleSearchCooldownUntil;
+}
+
+export function markGoogleSearchCooldown(durationMs = 10 * 60 * 1000): void {
+  googleSearchCooldownUntil = Math.max(googleSearchCooldownUntil, Date.now() + durationMs);
 }
 
 export function getAiClient(timeoutMs = 42000): GoogleGenAI {
@@ -175,6 +185,15 @@ function isRetryableTransientError(err: unknown): boolean {
   );
 }
 
+function isGoogleSearchToolError(err: unknown): boolean {
+  const msg = extractReadableErrorMessage(err);
+  return (
+    isPaidTierOrLimitZeroError(err) ||
+    isQuotaOrRateLimitError(err) ||
+    /google_?search|grounding|tool.*not supported|search.*not enabled|PERMISSION_DENIED/i.test(msg)
+  );
+}
+
 function isFallbackEligibleError(err: unknown): boolean {
   if (isAbortError(err)) return false;
   if (/GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(extractReadableErrorMessage(err))) {
@@ -182,6 +201,7 @@ function isFallbackEligibleError(err: unknown): boolean {
   }
   return (
     isRetryableTransientError(err) ||
+    isPaidTierOrLimitZeroError(err) ||
     isQuotaOrRateLimitError(err) ||
     isModelNotFoundError(err)
   );
@@ -262,7 +282,13 @@ function markModelCooldown(model: string, err: unknown): void {
 export async function runWithModelFallbackDetailed<T>(
   modelMode: GeminiModelMode,
   exec: (activeModel: GeminiModelMode) => Promise<T>,
-  options: { skipCooldown?: boolean; recordCooldown?: boolean; signal?: AbortSignal } = {}
+  options: {
+    skipCooldown?: boolean;
+    recordCooldown?: boolean;
+    recordErrorTelemetry?: boolean;
+    stopFallbackIf?: (err: unknown) => boolean;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<{ result: T; modelUsed: GeminiModelMode; usedFallback: boolean; fallbackReason?: string }> {
   const chain = getFallbackChain(modelMode);
   const now = Date.now();
@@ -313,15 +339,17 @@ export async function runWithModelFallbackDetailed<T>(
       if (options.recordCooldown !== false) {
         markModelCooldown(candidate, err);
       }
-      recordAiCall({
-        model: candidate,
-        requestedModel: modelMode,
-        durationMs: Date.now() - started,
-        success: false,
-        usedFallback,
-        error: errMsg,
-      });
-      if (!isFallbackEligibleError(err) || i === candidates.length - 1) {
+      if (options.recordErrorTelemetry !== false) {
+        recordAiCall({
+          model: candidate,
+          requestedModel: modelMode,
+          durationMs: Date.now() - started,
+          success: false,
+          usedFallback,
+          error: errMsg,
+        });
+      }
+      if (options.stopFallbackIf?.(err) || !isFallbackEligibleError(err) || i === candidates.length - 1) {
         throw err;
       }
     }
@@ -1050,29 +1078,50 @@ Respond ONLY with valid JSON matching this exact structure (no extra commentary 
     let usedFallback = false;
     let searchFallbackNote: string | null = null;
 
-    try {
-      const grounded = await runWithModelFallbackDetailed(
-        modelMode,
-        (activeModel) =>
-          ai.models.generateContent({
-            model: activeModel,
-            contents: prompt,
-            config: buildModelConfig(
-              activeModel,
-              'You are a regulatory affairs and clinical pharmacology analyst. Output valid JSON only, citing real verified updates from Google Search results.',
-              { tools: [{ googleSearch: {} }] }
-            ),
-          }),
-        { recordCooldown: false }
-      );
-      response = grounded.result;
-      modelUsed = grounded.modelUsed;
-      usedFallback = grounded.usedFallback;
-    } catch (searchErr) {
-      if (isAbortError(searchErr) || /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(extractReadableErrorMessage(searchErr))) {
-        throw searchErr;
+    if (isGoogleSearchAvailable()) {
+      try {
+        const grounded = await runWithModelFallbackDetailed(
+          modelMode,
+          (activeModel) =>
+            ai.models.generateContent({
+              model: activeModel,
+              contents: prompt,
+              config: buildModelConfig(
+                activeModel,
+                'You are a regulatory affairs and clinical pharmacology analyst. Output valid JSON only, citing real verified updates from Google Search results.',
+                { tools: [{ googleSearch: {} }] }
+              ),
+            }),
+          {
+            recordCooldown: false,
+            recordErrorTelemetry: false,
+            stopFallbackIf: isGoogleSearchToolError,
+          }
+        );
+        response = grounded.result;
+        modelUsed = grounded.modelUsed;
+        usedFallback = grounded.usedFallback;
+      } catch (searchErr) {
+        if (
+          isAbortError(searchErr) ||
+          /GEMINI_API_KEY is not configured|API_KEY_INVALID/i.test(
+            extractReadableErrorMessage(searchErr)
+          )
+        ) {
+          throw searchErr;
+        }
+        if (isGoogleSearchToolError(searchErr)) {
+          markGoogleSearchCooldown();
+        }
+        searchFallbackNote =
+          'Google Search grounding unavailable on current tier; synthesized without live web search tool.';
       }
-      searchFallbackNote = 'Google Search grounding unavailable on current tier; synthesized without live web search tool.';
+    } else {
+      searchFallbackNote =
+        'Google Search grounding unavailable on current tier (cooldown active); synthesized without live web search tool.';
+    }
+
+    if (!response) {
       const ungrounded = await runWithModelFallbackDetailed(
         modelMode,
         (activeModel) =>
@@ -1558,21 +1607,33 @@ export async function runPharmacologyChat(
         });
         return chat.sendMessage({ message: userMessage });
       },
-      { signal: options.signal, recordCooldown: !enableSearch }
+      {
+        signal: options.signal,
+        recordCooldown: !enableSearch,
+        recordErrorTelemetry: !enableSearch,
+        stopFallbackIf: enableSearch ? isGoogleSearchToolError : undefined,
+      }
     );
 
   let chatResult;
-  try {
-    chatResult = await runChatWithTools(true);
-  } catch (searchErr) {
-    if (
-      isAbortError(searchErr) ||
-      /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(
-        extractReadableErrorMessage(searchErr)
-      )
-    ) {
-      throw searchErr;
+  if (isGoogleSearchAvailable()) {
+    try {
+      chatResult = await runChatWithTools(true);
+    } catch (searchErr) {
+      if (
+        isAbortError(searchErr) ||
+        /GEMINI_API_KEY is not configured|API_KEY_INVALID/i.test(
+          extractReadableErrorMessage(searchErr)
+        )
+      ) {
+        throw searchErr;
+      }
+      if (isGoogleSearchToolError(searchErr)) {
+        markGoogleSearchCooldown();
+      }
+      chatResult = await runChatWithTools(false);
     }
+  } else {
     chatResult = await runChatWithTools(false);
   }
 
@@ -1703,15 +1764,15 @@ export async function runPharmacologyChatStream(
       }
       if (!enableSearch) {
         markModelCooldown(candidate, err);
+        recordAiCall({
+          model: candidate,
+          requestedModel: modelMode,
+          durationMs: Date.now() - started,
+          success: false,
+          usedFallback,
+          error: extractReadableErrorMessage(err),
+        });
       }
-      recordAiCall({
-        model: candidate,
-        requestedModel: modelMode,
-        durationMs: Date.now() - started,
-        success: false,
-        usedFallback,
-        error: extractReadableErrorMessage(err),
-      });
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), {
         partialTextLength: fullText.length,
       });
@@ -1723,29 +1784,34 @@ export async function runPharmacologyChatStream(
     const candidate = candidates[i];
     const usedFallback = candidate !== modelMode || i > 0;
 
-    try {
-      return await attemptSingleStream(candidate, true, usedFallback);
-    } catch (searchErr) {
-      const partialLen = (searchErr as { partialTextLength?: number })?.partialTextLength ?? 0;
-      if (
-        partialLen > 0 ||
-        isAbortError(searchErr) ||
-        /GEMINI_API_KEY is not configured|API_KEY_INVALID|PERMISSION_DENIED/i.test(
-          extractReadableErrorMessage(searchErr)
-        )
-      ) {
-        throw searchErr;
-      }
-
-      // Retry without Google Search grounding on the same candidate before falling back to next model
+    if (isGoogleSearchAvailable()) {
       try {
-        return await attemptSingleStream(candidate, false, usedFallback);
-      } catch (err) {
-        lastError = err;
-        const partialAfterRetry = (err as { partialTextLength?: number })?.partialTextLength ?? 0;
-        if (partialAfterRetry > 0 || !isFallbackEligibleError(err) || i === candidates.length - 1) {
-          throw err;
+        return await attemptSingleStream(candidate, true, usedFallback);
+      } catch (searchErr) {
+        const partialLen = (searchErr as { partialTextLength?: number })?.partialTextLength ?? 0;
+        if (
+          partialLen > 0 ||
+          isAbortError(searchErr) ||
+          /GEMINI_API_KEY is not configured|API_KEY_INVALID/i.test(
+            extractReadableErrorMessage(searchErr)
+          )
+        ) {
+          throw searchErr;
         }
+        if (isGoogleSearchToolError(searchErr)) {
+          markGoogleSearchCooldown();
+        }
+      }
+    }
+
+    // Retry without Google Search grounding on the same candidate before falling back to next model
+    try {
+      return await attemptSingleStream(candidate, false, usedFallback);
+    } catch (err) {
+      lastError = err;
+      const partialAfterRetry = (err as { partialTextLength?: number })?.partialTextLength ?? 0;
+      if (partialAfterRetry > 0 || !isFallbackEligibleError(err) || i === candidates.length - 1) {
+        throw err;
       }
     }
   }

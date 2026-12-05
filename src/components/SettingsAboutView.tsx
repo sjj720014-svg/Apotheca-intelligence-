@@ -38,6 +38,7 @@ import type {
   WorkingMode,
 } from '../types/apotheca.ts';
 import { APP_VERSION } from '../utils/appVersion.ts';
+import { readApiJson } from '../utils/apiClient.ts';
 import { useOnlineStatus, usePWAInstall } from '../utils/pwa.ts';
 import { ConnectLogo, ConnectSymbol } from './ConnectLogo.tsx';
 import { MolecularALogo } from './MolecularALogo.tsx';
@@ -157,8 +158,10 @@ export function SettingsAboutView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Authentication failed');
+      const json = await readApiJson<{ token: string; user: UserProfile; preferences: UserPreferences }>(
+        res,
+        'Authentication failed'
+      );
       onAuthSuccess(json.token, json.user, json.preferences);
       setLocalPrefs(json.preferences);
       setPassword('');
@@ -190,8 +193,10 @@ export function SettingsAboutView({
         },
         body: JSON.stringify(merged),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to save preferences');
+      const json = await readApiJson<{ preferences: UserPreferences }>(
+        res,
+        'Failed to save preferences'
+      );
       onPreferencesUpdated(json.preferences);
       setPrefMessage('Preferences and attribution saved cleanly.');
     } catch (err) {

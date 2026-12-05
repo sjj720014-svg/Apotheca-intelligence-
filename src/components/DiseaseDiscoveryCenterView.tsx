@@ -35,6 +35,7 @@ import type {
   SpecializedResearchWorkflow,
   UserPreferences,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 import { reportClientError, safeExternalHref, safeImageSrc } from '../utils/safeUrl.ts';
 
 interface DiseaseDiscoveryCenterViewProps {
@@ -217,14 +218,11 @@ export function DiseaseDiscoveryCenterView({
       const res = await fetch('/api/discovery/saved', {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        setError(errJson.error || 'Unable to load saved discovery dossiers.');
-        return;
-      }
-      const json = await res.json();
-      const items = (json.items ?? []) as SavedDiscoveryItem[];
-      setSavedItems(items);
+      const json = await readApiJson<{ items?: SavedDiscoveryItem[] }>(
+        res,
+        'Unable to load saved discovery dossiers.'
+      );
+      setSavedItems(json.items ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load saved discovery dossiers.');
       reportClientError('DiseaseDiscoveryCenterView.loadSaved', err);
@@ -266,14 +264,16 @@ export function DiseaseDiscoveryCenterView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Disease analysis failed');
-      setDiseaseProfile(json.profile as DiseaseIntelligenceProfile);
+      const json = await readApiJson<{ profile: DiseaseIntelligenceProfile }>(
+        res,
+        'Disease analysis failed'
+      );
+      setDiseaseProfile(json.profile);
       setSelectedPathwayNode(null);
       setSelectedPathwayEdge(null);
       await loadSavedDiscovery();
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Disease analysis failed');
       }
     } finally {
@@ -307,12 +307,14 @@ export function DiseaseDiscoveryCenterView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Drug discovery evaluation failed');
-      setCandidateProfile(json.candidate as DrugDiscoveryCandidateProfile);
+      const json = await readApiJson<{ candidate: DrugDiscoveryCandidateProfile }>(
+        res,
+        'Drug discovery evaluation failed'
+      );
+      setCandidateProfile(json.candidate);
       await loadSavedDiscovery();
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Candidate evaluation failed');
       }
     } finally {
@@ -344,12 +346,14 @@ export function DiseaseDiscoveryCenterView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Drug repurposing analysis failed');
-      setRepurposingResult(json.analysis as DrugRepurposingAnalysis);
+      const json = await readApiJson<{ analysis: DrugRepurposingAnalysis }>(
+        res,
+        'Drug repurposing analysis failed'
+      );
+      setRepurposingResult(json.analysis);
       await loadSavedDiscovery();
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Repurposing analysis failed');
       }
     } finally {
@@ -380,12 +384,14 @@ export function DiseaseDiscoveryCenterView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Hypothesis generation failed');
-      setHypothesisResult(json.result as HypothesisGenerationResult);
+      const json = await readApiJson<{ result: HypothesisGenerationResult }>(
+        res,
+        'Hypothesis generation failed'
+      );
+      setHypothesisResult(json.result);
       await loadSavedDiscovery();
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Hypothesis generation failed');
       }
     } finally {
@@ -431,13 +437,15 @@ export function DiseaseDiscoveryCenterView({
           },
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Unified discovery report generation failed');
-      const rep = json.report as GeneratedReport;
+      const json = await readApiJson<{ report: GeneratedReport }>(
+        res,
+        'Unified discovery report generation failed'
+      );
+      const rep = json.report;
       onReportGenerated(rep);
       onOpenReport(rep);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Unified report generation failed');
       }
     } finally {
@@ -481,10 +489,7 @@ export function DiseaseDiscoveryCenterView({
         method: 'DELETE',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to delete saved discovery item');
-      }
+      await readApiJson<{ ok: boolean }>(res, 'Failed to delete saved discovery item');
       setSavedItems((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete saved discovery item');

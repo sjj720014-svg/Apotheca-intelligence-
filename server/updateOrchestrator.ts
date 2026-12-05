@@ -55,6 +55,7 @@ import {
 
 const activeEngineLocks = new Set<UpdateEngineId>();
 let schedulerTask: ReturnType<typeof cron.schedule> | null = null;
+let startupTimer: ReturnType<typeof setTimeout> | null = null;
 
 function notifyUpdateEvent(params: {
   userId: string | null;
@@ -176,6 +177,10 @@ export async function runEngineCheckWithIsolation(params: {
         });
       }
 
+      if (cfg && cfg.enabled && !cfg.pausedNonCritical) {
+        await autoApplySafePendingUpdates({ engine: 'app', actorName: params.actorName });
+      }
+
       return {
         engine: 'app',
         ok: true,
@@ -210,6 +215,10 @@ export async function runEngineCheckWithIsolation(params: {
         });
       }
 
+      if (cfg && cfg.enabled && !cfg.pausedNonCritical) {
+        await autoApplySafePendingUpdates({ engine: 'ai', actorName: params.actorName });
+      }
+
       return {
         engine: 'ai',
         ok: true,
@@ -240,6 +249,10 @@ export async function runEngineCheckWithIsolation(params: {
         isCriticalSecurityOrSafety: res.retractionCount > 0,
         dedupeKey: `upd_sci_${new Date().toISOString().slice(0, 10)}_${res.newAlertsCount}_${res.retractionCount}`,
       });
+    }
+
+    if (cfg && cfg.enabled && !cfg.pausedNonCritical) {
+      await autoApplySafePendingUpdates({ engine: 'scientific', actorName: params.actorName });
     }
 
     return {
@@ -427,6 +440,34 @@ export async function applyPendingUpdateItem(params: {
     });
     throw err;
   }
+}
+
+export async function autoApplySafePendingUpdates(params: {
+  engine?: UpdateEngineId;
+  actorName?: string;
+} = {}): Promise<{ appliedIds: string[]; errors: string[] }> {
+  const candidates = listPendingUpdates(params.engine).filter(
+    (item) => item.status === 'pending' && !item.requiresApproval && item.riskLevel === 'safe'
+  );
+  const appliedIds: string[] = [];
+  const errors: string[] = [];
+
+  for (const item of candidates) {
+    const cfg = getUpdateEngineConfig(item.engine);
+    if (!cfg || !cfg.enabled || cfg.pausedNonCritical) continue;
+    try {
+      await applyPendingUpdateItem({
+        id: item.id,
+        actorUserId: null,
+        actorName: params.actorName || 'Autonomous Auto-Updater',
+      });
+      appliedIds.push(item.id);
+    } catch (err) {
+      errors.push(`${item.id}: ${err instanceof Error ? err.message : 'Auto-apply failed'}`);
+    }
+  }
+
+  return { appliedIds, errors };
 }
 
 export function configureEngineSchedule(params: {
@@ -736,32 +777,51 @@ ${JSON.stringify(compactTelemetry)}`,
   }
 }
 
+async function runDueEnginesCycle(actorName: string): Promise<void> {
+  const configs = listUpdateEngineConfigs();
+  const nowMs = Date.now();
+  for (const cfg of configs) {
+    if (!cfg.enabled || cfg.pausedNonCritical || cfg.frequency === 'manual') continue;
+    const due =
+      !cfg.lastCheckedAt || !cfg.nextRunAt || new Date(cfg.nextRunAt).getTime() <= nowMs;
+    if (!due) continue;
+    try {
+      await runEngineCheckWithIsolation({
+        engine: cfg.engine,
+        actorUserId: null,
+        actorName,
+        force: false,
+        testLiveAi: false,
+      });
+    } catch (err) {
+      console.error(`Update Ecosystem scheduler error (${cfg.engine}):`, err);
+    }
+  }
+}
+
 export function startUpdateEcosystemScheduler(): void {
   if (schedulerTask || process.env.APOTHECA_DISABLE_SCHEDULER === '1') return;
 
   schedulerTask = cron.schedule('*/30 * * * *', async () => {
-    const configs = listUpdateEngineConfigs();
-    const nowMs = Date.now();
-    for (const cfg of configs) {
-      if (!cfg.enabled || cfg.pausedNonCritical || cfg.frequency === 'manual') continue;
-      const due = !cfg.nextRunAt || new Date(cfg.nextRunAt).getTime() <= nowMs;
-      if (!due) continue;
-      try {
-        await runEngineCheckWithIsolation({
-          engine: cfg.engine,
-          actorUserId: null,
-          actorName: 'Autonomous Scheduler',
-          force: false,
-          testLiveAi: false,
-        });
-      } catch (err) {
-        console.error(`Update Ecosystem scheduler error (${cfg.engine}):`, err);
-      }
-    }
+    await runDueEnginesCycle('Autonomous Scheduler');
   });
+
+  if (!startupTimer) {
+    startupTimer = setTimeout(() => {
+      startupTimer = null;
+      void runDueEnginesCycle('Startup Auto-Update Check');
+    }, 12_000);
+    if (typeof startupTimer.unref === 'function') {
+      startupTimer.unref();
+    }
+  }
 }
 
 export function stopUpdateEcosystemScheduler(): void {
+  if (startupTimer) {
+    clearTimeout(startupTimer);
+    startupTimer = null;
+  }
   if (schedulerTask) {
     schedulerTask.stop();
     schedulerTask = null;

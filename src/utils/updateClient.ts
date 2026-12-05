@@ -11,6 +11,7 @@ import type {
   UpdateNotificationPreferences,
   UpdateScheduleFrequency,
 } from '../types/apotheca.ts';
+import { safeParseJsonResponse } from './apiClient.ts';
 
 async function apiJson<T>(url: string, options: RequestInit = {}, token?: string | null): Promise<T> {
   const headers: Record<string, string> = {
@@ -19,9 +20,12 @@ async function apiJson<T>(url: string, options: RequestInit = {}, token?: string
     ...(options.headers as Record<string, string> | undefined),
   };
   const res = await fetch(url, { ...options, headers });
-  const json = await res.json().catch(() => ({}));
+  const json = await safeParseJsonResponse<T & { error?: string }>(
+    res,
+    `Request failed (${res.status})`
+  );
   if (!res.ok) {
-    throw new Error((json as { error?: string }).error || `Request failed (${res.status})`);
+    throw new Error(json?.error || `Request failed (${res.status})`);
   }
   return json as T;
 }

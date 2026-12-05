@@ -32,7 +32,10 @@ import type {
   UserProfile,
   WorkingMode,
 } from '../types/apotheca.ts';
+import { readApiJson } from '../utils/apiClient.ts';
+import type { AppAutoUpdateState } from '../utils/pwa.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
+import { AppUpdateButton } from './AppUpdateButton.tsx';
 import {
   ApothecaButton,
   EmptyState,
@@ -72,6 +75,7 @@ interface DashboardViewProps {
   onToggleDarkMode?: () => void;
   onOpenNotifications?: () => void;
   onOpenAllModules?: () => void;
+  onUpdateCheckComplete?: (state: AppAutoUpdateState) => void;
 }
 
 const QUICK_SAMPLE_TOPICS = [
@@ -232,6 +236,7 @@ export function DashboardView({
   onToggleDarkMode,
   onOpenNotifications,
   onOpenAllModules,
+  onUpdateCheckComplete,
 }: DashboardViewProps) {
   const [databases, setDatabases] = useState<DatabaseHealthItem[]>([]);
   const [probingDb, setProbingDb] = useState(false);
@@ -246,12 +251,11 @@ export function DashboardView({
         const res = await fetch(`/api/databases/status${force ? '?force=1' : ''}`, {
           headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         });
-        if (res.ok) {
-          const json = await res.json();
-          setDatabases(json.databases ?? []);
-        } else {
-          reportClientError('DashboardView.loadDatabaseHealth', new Error(`HTTP ${res.status}`));
-        }
+        const json = await readApiJson<{ databases?: DatabaseHealthItem[] }>(
+          res,
+          `Database status error (HTTP ${res.status})`
+        );
+        setDatabases(json.databases ?? []);
       } catch (err) {
         reportClientError('DashboardView.loadDatabaseHealth', err);
       } finally {
@@ -596,6 +600,7 @@ export function DashboardView({
             <Settings2 className="h-3.5 w-3.5 text-[#4B5B73] dark:text-[#AAB5C4]" />
             <span>Settings</span>
           </button>
+          <AppUpdateButton onCheckComplete={onUpdateCheckComplete} />
           {onOpenAllModules && (
             <button
               type="button"

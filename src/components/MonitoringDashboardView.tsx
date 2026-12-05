@@ -17,6 +17,7 @@ import type {
   MonitorTargetType,
   ResearchMonitor,
 } from '../types/apotheca.ts';
+import { readApiJson } from '../utils/apiClient.ts';
 import { safeExternalHref } from '../utils/safeUrl.ts';
 
 interface MonitoringDashboardViewProps {
@@ -87,8 +88,7 @@ export function MonitoringDashboardView({
           runImmediately: true,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to create monitor');
+      const json = await readApiJson<{ error?: string }>(res, 'Failed to create monitor');
       if (json.error) setError(json.error);
       setTargetName('');
       setQuery('');
@@ -108,8 +108,7 @@ export function MonitoringDashboardView({
         method: 'POST',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Monitor check failed');
+      await readApiJson(res, 'Monitor check failed');
       await onRefreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Manual check failed');

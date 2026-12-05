@@ -1,3 +1,4 @@
+import { readApiJson } from './apiClient.ts';
 import type {
   ConnectAiAssistAction,
   ConnectAiAssistResult,
@@ -20,13 +21,8 @@ function buildHeaders(authToken: string | null, hasBody = false): Record<string,
   return headers;
 }
 
-async function apiJson<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const resp = await fetch(url, options);
-  const data = (await resp.json().catch(() => ({}))) as { error?: string } & T;
-  if (!resp.ok) {
-    throw new Error(data.error || `Request failed (${resp.status})`);
-  }
-  return data;
+function apiJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+  return fetch(url, options).then((resp) => readApiJson<T>(resp, 'Request failed'));
 }
 
 // --- Notifications API ---

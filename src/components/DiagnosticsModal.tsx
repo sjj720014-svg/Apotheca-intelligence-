@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DatabaseHealthItem } from '../types/apotheca.ts';
+import { readApiJson, safeParseJsonResponse } from '../utils/apiClient.ts';
 
 interface DiagnosticsEventItem {
   id: string;
@@ -118,13 +119,15 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
         fetch('/api/diagnostics'),
         fetch('/api/ai/health'),
       ]);
-      const json = await diagRes.json();
-      if (!diagRes.ok) throw new Error(json.error || 'Failed to load diagnostics');
-      setData(json as DiagnosticsPayload);
+      const json = await readApiJson<DiagnosticsPayload & { error?: string }>(
+        diagRes,
+        'Failed to load diagnostics'
+      );
+      setData(json);
 
       if (aiRes.ok) {
-        const aiJson = await aiRes.json();
-        setAiHealth(aiJson as AiHealthPayload);
+        const aiJson = await safeParseJsonResponse<AiHealthPayload>(aiRes, 'Failed to load AI health');
+        setAiHealth(aiJson);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch diagnostics');
@@ -151,11 +154,15 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
         }),
         fetch('/api/ai/health'),
       ]);
-      const json = await checkRes.json();
-      if (!checkRes.ok) throw new Error(json.error || 'Live health check failed');
-      setData(json as DiagnosticsPayload);
+      const json = await readApiJson<DiagnosticsPayload & { error?: string }>(
+        checkRes,
+        'Live health check failed'
+      );
+      setData(json);
       if (aiRes.ok) {
-        setAiHealth((await aiRes.json()) as AiHealthPayload);
+        setAiHealth(
+          await safeParseJsonResponse<AiHealthPayload>(aiRes, 'Failed to load AI health')
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Live health check failed');
@@ -173,7 +180,10 @@ export function DiagnosticsModal({ open, onClose }: DiagnosticsModalProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ includeMediaProbe }),
       });
-      const json = (await res.json()) as AiSelfTestPayload & { error?: string };
+      const json = await safeParseJsonResponse<AiSelfTestPayload & { error?: string }>(
+        res,
+        'AI Self-Test failed'
+      );
       if (!res.ok && !Array.isArray(json.checks)) {
         throw new Error(json.error || 'AI Self-Test failed');
       }

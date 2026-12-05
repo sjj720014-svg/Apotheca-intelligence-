@@ -18,6 +18,7 @@ import type {
   GeminiModelMode,
   ProjectSnapshot,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 import { safeExternalHref } from '../utils/safeUrl.ts';
 
 interface EvidenceComparisonViewProps {
@@ -116,12 +117,14 @@ export function EvidenceComparisonView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Evidence comparison failed');
+      const json = await readApiJson<{ comparison: EvidenceComparisonResult }>(
+        res,
+        'Evidence comparison failed'
+      );
       setLocalResult(json.comparison);
       onComparisonCreated?.(json.comparison);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Failed to compare studies');
       }
     } finally {
@@ -151,12 +154,14 @@ export function EvidenceComparisonView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Verification failed');
+      const json = await readApiJson<{ citationIntegrity: CitationIntegrityResult }>(
+        res,
+        'Verification failed'
+      );
       setLocalIntegrity(json.citationIntegrity);
       onIntegrityUpdated?.(json.citationIntegrity);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Verification failed');
       }
     } finally {

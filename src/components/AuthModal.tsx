@@ -8,6 +8,7 @@ import type {
   UserProfile,
   WorkingMode,
 } from '../types/apotheca.ts';
+import { readApiJson } from '../utils/apiClient.ts';
 
 interface AuthModalProps {
   open: boolean;
@@ -74,8 +75,11 @@ export function AuthModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Authentication failed');
+      const json = await readApiJson<{
+        token: string;
+        user: UserProfile;
+        preferences: UserPreferences;
+      }>(res, 'Authentication failed');
       onAuthSuccess(json.token, json.user, json.preferences);
       setLocalPrefs(json.preferences);
       setPassword('');
@@ -104,8 +108,10 @@ export function AuthModal({
         },
         body: JSON.stringify(localPrefs),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to save preferences');
+      const json = await readApiJson<{ preferences: UserPreferences }>(
+        res,
+        'Failed to save preferences'
+      );
       onPreferencesUpdated(json.preferences);
       setPrefMessage('Preferences saved to your researcher profile.');
     } catch (err) {

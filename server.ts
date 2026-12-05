@@ -28,6 +28,7 @@ import type {
   UserProfile,
 } from './src/types/apotheca.ts';
 import { normalizeRevisionSession } from './src/utils/revisionReview.ts';
+import { APP_CHANNEL, APP_SCHEMA_VERSION, APP_VERSION } from './src/utils/appVersion.ts';
 import {
   analyzeToxicologyProfile,
   buildCitationIntegrityReport,
@@ -155,7 +156,24 @@ import {
 import { registerUpdateRoutes } from './server/updateRoutes.ts';
 import { startUpdateEcosystemScheduler } from './server/updateOrchestrator.ts';
 
-const PORT = 3000;
+const PORT = process.env.NGINX_PORT
+  ? Number(process.env.DEFAULT_APP_PORT || 3000)
+  : Number(process.env.PORT || process.env.DEFAULT_APP_PORT || 3000);
+const SERVER_STARTED_AT = new Date().toISOString();
+
+function getServerBuildId(): string {
+  try {
+    const buildIdPath = path.resolve(process.cwd(), 'dist', '.build-id');
+    if (fs.existsSync(buildIdPath)) {
+      const id = fs.readFileSync(buildIdPath, 'utf8').trim();
+      if (id) return id;
+    }
+  } catch {
+    // ignore fs read errors
+  }
+  return process.env.BUILD_ID?.trim() || `${APP_VERSION}-${SERVER_STARTED_AT}`;
+}
+
 export const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -178,7 +196,7 @@ const authRateLimiter = createRateLimiter({
 });
 const researchRateLimiter = createRateLimiter({
   windowMs: 60_000,
-  maxRequests: 20,
+  maxRequests: 45,
   keyPrefix: 'research',
 });
 const clientTelemetryLimiter = createRateLimiter({
@@ -391,6 +409,18 @@ app.get('/api/diagnostics', (_req, res) => {
     databaseOk: pingDatabase(),
     pdfUnicodeFontsAvailable: fs.existsSync('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
     databases: listDbTelemetry(),
+  });
+});
+
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    name: 'APOTHECA INTELLIGENCE',
+    version: APP_VERSION,
+    channel: APP_CHANNEL,
+    schemaVersion: APP_SCHEMA_VERSION,
+    buildId: getServerBuildId(),
+    startedAt: SERVER_STARTED_AT,
   });
 });
 
@@ -903,10 +933,18 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
   const abortController = new AbortController();
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 12_000);
+
   res.on('close', () => {
+    clearInterval(heartbeat);
     if (!res.writableFinished) {
       abortController.abort();
     }
@@ -968,6 +1006,7 @@ app.post('/api/research/stream', researchRateLimiter, async (req, res) => {
       error: formatGeminiError(err, modelMode),
     });
   } finally {
+    clearInterval(heartbeat);
     res.end();
   }
 });
@@ -1992,7 +2031,7 @@ app.post('/api/reports/generate-discovery', researchRateLimiter, async (req, res
     });
     res.json({ report });
   } catch (err) {
-    res.status(500).json({ error: formatGeminiError(err, config.modelMode) });
+    res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, config.modelMode) });
   }
 });
 
@@ -2130,10 +2169,18 @@ app.post('/api/chat/stream', researchRateLimiter, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
   const abortController = new AbortController();
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': keepalive\n\n');
+    }
+  }, 12_000);
+
   res.on('close', () => {
+    clearInterval(heartbeat);
     if (!res.writableFinished) {
       abortController.abort();
     }
@@ -2190,6 +2237,7 @@ app.post('/api/chat/stream', researchRateLimiter, async (req, res) => {
       error: formatGeminiError(err, modelMode),
     });
   } finally {
+    clearInterval(heartbeat);
     res.end();
   }
 });
@@ -2296,6 +2344,10 @@ app.post('/api/media/video', researchRateLimiter, async (req, res) => {
   } catch (err) {
     res.status(geminiHttpStatus(err)).json({ error: formatGeminiError(err, 'gemini-omni-1.2-flash') });
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
 });
 
 // Central JSON error boundary for Express (handles malformed JSON bodies cleanly)

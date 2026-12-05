@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ChatMessage, GeminiModelMode } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson, safeParseJsonResponse } from '../utils/apiClient.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
 import { MolecularALogo } from './MolecularALogo.tsx';
 
@@ -91,13 +92,7 @@ export function PharmacologyChatDrawer({
     fetch(`/api/chat?projectId=${encodeURIComponent(projectId || '')}`, {
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
     })
-      .then(async (r) => {
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) {
-          throw new Error(d.error || 'Unable to load chat history');
-        }
-        return d;
-      })
+      .then((r) => readApiJson<{ messages?: ChatMessage[] }>(r, 'Unable to load chat history'))
       .then((d) => {
         if (!cancelled && Array.isArray(d.messages)) {
           setMessages(d.messages);
@@ -166,6 +161,30 @@ export function PharmacologyChatDrawer({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let accumulated = '';
+    const runNonStreamingFallback = async () => {
+      const fallbackRes = await fetch('/api/chat', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          projectId,
+          message: composed.slice(0, 7900),
+          modelMode,
+        }),
+      });
+      const fallbackJson = await readApiJson<{ messages?: ChatMessage[] }>(
+        fallbackRes,
+        'Chat request failed'
+      );
+      if (Array.isArray(fallbackJson.messages)) {
+        setMessages(fallbackJson.messages);
+      }
+    };
+
     try {
       const res = await fetch('/api/chat/stream', {
         method: 'POST',
@@ -182,23 +201,39 @@ export function PharmacologyChatDrawer({
       });
 
       const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('text/event-stream')) {
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(json.error || 'Chat request failed');
-        if (Array.isArray(json.messages)) {
-          setMessages(json.messages);
+      if (!res.ok || !contentType.includes('text/event-stream')) {
+        // Explicit client/validation/quota errors should surface immediately;
+        // proxy/gateway HTML or non-stream responses fall back cleanly to /api/chat.
+        if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 404 || res.status === 429) {
+          const json = await readApiJson<{ messages?: ChatMessage[] }>(res, 'Chat request failed');
+          if (Array.isArray(json.messages)) {
+            setMessages(json.messages);
+          }
+          return;
         }
+        if (contentType.includes('application/json')) {
+          const json = await safeParseJsonResponse<{ messages?: ChatMessage[]; error?: string }>(
+            res,
+            'Chat request failed'
+          );
+          if (!res.ok) throw new Error(json.error || 'Chat request failed');
+          if (Array.isArray(json.messages)) {
+            setMessages(json.messages);
+            return;
+          }
+        }
+        await runNonStreamingFallback();
         return;
       }
 
       const reader = res.body?.getReader();
       if (!reader) {
-        throw new Error('Streaming response body unavailable.');
+        await runNonStreamingFallback();
+        return;
       }
 
       const decoder = new TextDecoder();
       let buffer = '';
-      let accumulated = '';
       let streamCompleted = false;
 
       while (true) {
@@ -238,21 +273,28 @@ export function PharmacologyChatDrawer({
         }
       }
 
-      if (!streamCompleted && accumulated) {
-        const refreshRes = await fetch(`/api/chat?projectId=${encodeURIComponent(projectId || '')}`, {
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-        }).catch(() => null);
-        if (refreshRes?.ok) {
-          const data = await refreshRes.json().catch(() => null);
-          if (data && Array.isArray(data.messages)) {
-            setMessages(data.messages);
+      if (!streamCompleted) {
+        if (accumulated) {
+          const refreshRes = await fetch(`/api/chat?projectId=${encodeURIComponent(projectId || '')}`, {
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          }).catch(() => null);
+          if (refreshRes?.ok) {
+            const data = await safeParseJsonResponse<{ messages?: ChatMessage[] }>(
+              refreshRes,
+              'Unable to refresh chat'
+            ).catch(() => null);
+            if (data && Array.isArray(data.messages)) {
+              setMessages(data.messages);
+              return;
+            }
           }
         }
+        await runNonStreamingFallback();
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        if (!streamingText && clearComposer && !input) {
-          setInput(trimmed);
+      if (isClientAbortError(err)) {
+        if (!accumulated && clearComposer) {
+          setInput((prev) => prev || trimmed);
         }
       } else {
         setLastFailedPrompt(composed);

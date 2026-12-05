@@ -28,6 +28,7 @@ import type {
   RevisionSessionSummary,
   UserPreferences,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson, safeParseJsonResponse } from '../utils/apiClient.ts';
 import {
   applyBulkRevisionDecision,
   applyParagraphDecision,
@@ -161,7 +162,10 @@ export function HumanizerStudioView({
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (res.ok) {
-        const json = (await res.json()) as { sessions?: RevisionSessionSummary[] };
+        const json = await safeParseJsonResponse<{ sessions?: RevisionSessionSummary[] }>(
+          res,
+          'Unable to load revision sessions'
+        );
         const serverList = Array.isArray(json.sessions) ? json.sessions : [];
         const merged = new Map<string, RevisionSessionSummary>();
         for (const item of localList) merged.set(item.id, item);
@@ -201,12 +205,12 @@ export function HumanizerStudioView({
             },
             body: JSON.stringify({ session: targetSession }),
           });
-          const json = (await res.json().catch(() => ({}))) as {
+          const json = await safeParseJsonResponse<{
             ok?: boolean;
             savedAt?: string;
             session?: RevisionSession;
             error?: string;
-          };
+          }>(res, `Workspace save failed (HTTP ${res.status})`);
           if (!res.ok || !json.ok) {
             throw new Error(json.error || `Workspace save failed (HTTP ${res.status})`);
           }
@@ -277,7 +281,10 @@ export function HumanizerStudioView({
               headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
             });
             if (res.ok) {
-              const json = (await res.json()) as { session?: RevisionSession };
+              const json = await safeParseJsonResponse<{ session?: RevisionSession }>(
+                res,
+                'Unable to load revision session'
+              );
               if (json.session) {
                 resolved = normalizeRevisionSession(json.session);
                 saveRevisionSessionToStorage(resolved, storageScope);
@@ -303,7 +310,10 @@ export function HumanizerStudioView({
             headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
           });
           if (res.ok && !cancelled) {
-            const json = (await res.json()) as { session?: RevisionSession };
+            const json = await safeParseJsonResponse<{ session?: RevisionSession }>(
+              res,
+              'Unable to restore revision session'
+            );
             if (json.session) {
               const restored = normalizeRevisionSession(json.session);
               saveRevisionSessionToStorage(restored, storageScope);
@@ -397,10 +407,12 @@ export function HumanizerStudioView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Humanizer AI processing failed');
+      const json = await readApiJson<{ result: HumanizerResult }>(
+        res,
+        'Humanizer AI processing failed'
+      );
 
-      const hr = json.result as HumanizerResult;
+      const hr = json.result;
       const nextSession = createRevisionSession({
         result: hr,
         documentTitle,
@@ -424,7 +436,7 @@ export function HumanizerStudioView({
 
       void persistSession(nextSession);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Humanizer request failed');
       }
     } finally {
@@ -472,7 +484,10 @@ export function HumanizerStudioView({
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (res.ok) {
-        const json = (await res.json()) as { session?: RevisionSession };
+        const json = await safeParseJsonResponse<{ session?: RevisionSession }>(
+          res,
+          'Unable to open saved revision session'
+        );
         if (json.session) {
           loaded = normalizeRevisionSession(json.session);
         }
@@ -572,7 +587,10 @@ export function HumanizerStudioView({
         }),
       });
       if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
+        const json = await safeParseJsonResponse<{ error?: string }>(
+          res,
+          `Export failed (HTTP ${res.status})`
+        );
         throw new Error(json.error || `Export failed (HTTP ${res.status})`);
       }
       const blob = await res.blob();

@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DrugStructureData, GeminiModelMode } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 import { Molecule3DViewport } from './Molecule3DViewport.tsx';
 import { safeExternalHref, safeImageSrc } from '../utils/safeUrl.ts';
 
@@ -92,12 +93,11 @@ export function DrugStructureView({
         },
         body: JSON.stringify({ compoundName: compoundInput.trim(), modelMode }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Structure lookup failed');
+      const json = await readApiJson<{ structure: DrugStructureData }>(res, 'Structure lookup failed');
       setLocalStructure(json.structure);
       onStructureLoaded?.(json.structure);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Failed to retrieve chemical structure');
       }
     } finally {
@@ -136,11 +136,13 @@ export function DrugStructureView({
           aspectRatio: imgAspect,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Image generation failed');
+      const json = await readApiJson<{ imageUrl: string; caption: string; modelUsed?: string }>(
+        res,
+        'Image generation failed'
+      );
       setGeneratedImg({ url: json.imageUrl, caption: json.caption, modelUsed: json.modelUsed });
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setImgError(err instanceof Error ? err.message : 'Image generation failed');
       }
     } finally {
@@ -178,11 +180,10 @@ export function DrugStructureView({
           aspectRatio: vidAspect,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Video generation failed');
+      const json = await readApiJson<{ videoDataUrl: string }>(res, 'Video generation failed');
       setGeneratedVid(json.videoDataUrl);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setVidError(err instanceof Error ? err.message : 'Video generation failed');
       }
     } finally {

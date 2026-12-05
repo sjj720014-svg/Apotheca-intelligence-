@@ -36,6 +36,11 @@ import type {
   UpdateScheduleFrequency,
 } from '../types/apotheca.ts';
 import { APP_VERSION } from '../utils/appVersion.ts';
+import {
+  applyAppUpdateNow,
+  checkForAppUpdatesNow,
+  useAppAutoUpdate,
+} from '../utils/pwa.ts';
 import { safeExternalHref } from '../utils/safeUrl.ts';
 import {
   activateAiConfigApi,
@@ -78,6 +83,7 @@ export function UpdateCenterView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const autoUpdate = useAppAutoUpdate();
   const [swStatus, setSwStatus] = useState<ClientSwStatus | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiMaintenanceAnalysisResult | null>(null);
   const [assistantQuestion, setAssistantQuestion] = useState('');
@@ -142,6 +148,8 @@ export function UpdateCenterView({
       const res = await runAllUpdateChecksApi(t, { force: true, testLiveAi });
       setOverview(res.overview);
       setNotifDraft(res.overview.notificationPrefs);
+      void checkForAppUpdatesNow(true);
+      void checkClientServiceWorkerAndAndroidBridge().then(setSwStatus);
       setNotice('All three autonomous update engines completed an isolated verification cycle.');
       onRefreshMonitoringData?.();
     } catch (err) {
@@ -161,6 +169,10 @@ export function UpdateCenterView({
       const res = await runSingleEngineCheckApi(t, engine, { force: true, testLiveAi });
       setOverview(res.overview);
       setNotice(`Completed verification check for ${engine.toUpperCase()} Update Engine.`);
+      if (engine === 'app') {
+        void checkForAppUpdatesNow(true);
+        void checkClientServiceWorkerAndAndroidBridge().then(setSwStatus);
+      }
       if (engine === 'scientific') onRefreshMonitoringData?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Check failed for ${engine} engine.`);
@@ -502,6 +514,7 @@ export function UpdateCenterView({
                   </div>
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-[#20B78A]">
                     App v{overview.appStatus.installedVersion}
+                    {autoUpdate.updateReadyToReload ? ' · New build ready' : ' · Auto-Update Active'}
                   </div>
                 </div>
 
@@ -793,16 +806,45 @@ export function UpdateCenterView({
                       </span>
                     </div>
 
-                    {swStatus?.updateWaiting && (
+                    <div className="flex justify-between border-t border-[#DCE3ED] pt-2 dark:border-[#233552]">
+                      <span className="text-[#4B5B73] dark:text-[#AAB5C4]">Web Auto-Updater</span>
+                      <span className="text-right font-mono text-[11px] text-[#101B2D] dark:text-[#F5F7FA]">
+                        {autoUpdate.checking
+                          ? 'Checking...'
+                          : autoUpdate.updateReadyToReload
+                            ? 'Update ready to apply'
+                            : `Up to date${autoUpdate.latestBuildId ? ` · ${autoUpdate.latestBuildId.slice(0, 12)}` : ''}`}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-2">
                       <button
                         type="button"
-                        onClick={() => void activateWaitingServiceWorker()}
-                        className="mt-2 inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl bg-[#20B78A] px-4 py-2 text-xs font-semibold text-white"
+                        disabled={autoUpdate.checking}
+                        onClick={() => {
+                          void checkForAppUpdatesNow(true);
+                          void checkClientServiceWorkerAndAndroidBridge().then(setSwStatus);
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3 py-1.5 text-xs font-semibold text-[#101B2D] hover:border-[#247BFA] disabled:opacity-50 dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
                       >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        <span>New Web App Build Ready — Reload Now</span>
+                        <RefreshCw className={`h-3.5 w-3.5 ${autoUpdate.checking ? 'animate-spin' : ''}`} />
+                        <span>Check Web Build</span>
                       </button>
-                    )}
+
+                      {(swStatus?.updateWaiting || autoUpdate.updateReadyToReload) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void activateWaitingServiceWorker();
+                            void applyAppUpdateNow();
+                          }}
+                          className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#20B78A] px-4 py-1.5 text-xs font-semibold text-white"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>New Web App Build Ready — Reload Now</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </ResearchCard>
 

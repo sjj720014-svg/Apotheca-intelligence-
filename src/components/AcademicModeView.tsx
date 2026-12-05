@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AcademicStudyPack, GeminiModelMode } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 import { reportClientError, safeExternalHref } from '../utils/safeUrl.ts';
 
 interface AcademicModeViewProps {
@@ -56,13 +57,11 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
       const res = await fetch('/api/academic/packs', {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        setError(errJson.error || 'Unable to load saved study packs.');
-        return;
-      }
-      const json = await res.json();
-      const list = (json.packs ?? []) as AcademicStudyPack[];
+      const json = await readApiJson<{ packs?: AcademicStudyPack[] }>(
+        res,
+        'Unable to load saved study packs.'
+      );
+      const list = json.packs ?? [];
       setPacks(list);
       setActivePack((prev) => {
         if (prev && list.some((p) => p.id === prev.id)) return prev;
@@ -126,9 +125,11 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Academic study pack generation failed');
-      const created = json.pack as AcademicStudyPack;
+      const json = await readApiJson<{ pack: AcademicStudyPack }>(
+        res,
+        'Academic study pack generation failed'
+      );
+      const created = json.pack;
       setPacks((prev) => [created, ...prev]);
       setActivePack(created);
       setMcqAnswers({});
@@ -137,7 +138,7 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
       setCardIndex(0);
       setCardFlipped(false);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Generation failed');
       }
     } finally {
@@ -153,10 +154,7 @@ export function AcademicModeView({ modelMode, authToken }: AcademicModeViewProps
         method: 'DELETE',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to delete study pack');
-      }
+      await readApiJson<{ ok: boolean }>(res, 'Failed to delete study pack');
       const next = packs.filter((p) => p.id !== id);
       setPacks(next);
       if (activePack?.id === id) setActivePack(next[0] ?? null);

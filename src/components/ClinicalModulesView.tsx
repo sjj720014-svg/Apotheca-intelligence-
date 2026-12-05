@@ -17,6 +17,7 @@ import type {
   GeminiModelMode,
   ToxicologyProfile,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 import { safeExternalHref } from '../utils/safeUrl.ts';
 
 interface ClinicalModulesViewProps {
@@ -110,11 +111,10 @@ export function ClinicalModulesView({
         headers: authHeaders,
         body: JSON.stringify({ drugName: monographInput.trim(), modelMode }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Monograph generation failed');
+      const json = await readApiJson<{ monograph: DrugMonograph }>(res, 'Monograph generation failed');
       setMonograph(json.monograph);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setMonographError(err instanceof Error ? err.message : 'Monograph lookup failed');
       }
     } finally {
@@ -150,11 +150,10 @@ export function ClinicalModulesView({
           modelMode,
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Multi-drug comparison failed');
+      const json = await readApiJson<{ comparison: DrugComparisonResult }>(res, 'Multi-drug comparison failed');
       setComparison(json.comparison);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setCompareError(err instanceof Error ? err.message : 'Comparison failed');
       }
     } finally {
@@ -179,12 +178,11 @@ export function ClinicalModulesView({
         headers: authHeaders,
         body: JSON.stringify({ query: trialsQuery.trim(), maxResults: 12 }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Trial search failed');
+      const json = await readApiJson<{ trials?: ClinicalTrialItem[] }>(res, 'Trial search failed');
       setTrialsList(json.trials ?? []);
       setSelectedTrial(json.trials?.[0] ?? null);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setTrialsError(err instanceof Error ? err.message : 'Trial search failed');
       }
     } finally {
@@ -209,11 +207,10 @@ export function ClinicalModulesView({
         headers: authHeaders,
         body: JSON.stringify({ substance: toxInput.trim(), modelMode }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Toxicology analysis failed');
+      const json = await readApiJson<{ profile: ToxicologyProfile }>(res, 'Toxicology analysis failed');
       setToxProfile(json.profile);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setToxError(err instanceof Error ? err.message : 'Toxicology lookup failed');
       }
     } finally {

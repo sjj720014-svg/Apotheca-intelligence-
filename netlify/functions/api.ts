@@ -38,6 +38,15 @@ export const handler = async (
   event: Record<string, unknown>,
   context: Record<string, unknown>
 ): Promise<unknown> => {
+  const normalizedEvent = { ...event };
+  if (typeof normalizedEvent.path === 'string' && normalizedEvent.path.startsWith('/.netlify/functions/api')) {
+    const stripped = normalizedEvent.path.slice('/.netlify/functions/api'.length);
+    normalizedEvent.path = stripped.startsWith('/api') ? stripped : `/api${stripped.startsWith('/') ? stripped : `/${stripped}`}`;
+  }
+  if (typeof normalizedEvent.rawPath === 'string' && normalizedEvent.rawPath.startsWith('/.netlify/functions/api')) {
+    const stripped = normalizedEvent.rawPath.slice('/.netlify/functions/api'.length);
+    normalizedEvent.rawPath = stripped.startsWith('/api') ? stripped : `/api${stripped.startsWith('/') ? stripped : `/${stripped}`}`;
+  }
   const fn = await getHandler();
-  return fn(event, context);
+  return fn(normalizedEvent, context);
 };

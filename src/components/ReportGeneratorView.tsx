@@ -23,6 +23,7 @@ import type {
   ResearchProject,
   UserPreferences,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson, safeParseJsonResponse } from '../utils/apiClient.ts';
 import { safeExternalHref, safeImageSrc } from '../utils/safeUrl.ts';
 
 interface ReportGeneratorViewProps {
@@ -151,12 +152,11 @@ export function ReportGeneratorView({
           },
         }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Report generation failed');
+      const json = await readApiJson<{ report: GeneratedReport }>(res, 'Report generation failed');
       setActiveReport(json.report);
       onReportGenerated(json.report);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Failed to generate academic report');
       }
     } finally {
@@ -182,7 +182,10 @@ export function ReportGeneratorView({
         }
       );
       if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
+        const errJson = await safeParseJsonResponse<{ error?: string }>(
+          res,
+          `Failed to export ${format.toUpperCase()}`
+        );
         throw new Error(errJson.error || `Failed to export ${format.toUpperCase()}`);
       }
       const blob = await res.blob();
@@ -213,8 +216,7 @@ export function ReportGeneratorView({
         method: 'POST',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Share link creation failed');
+      const json = await readApiJson<{ shareToken: string }>(res, 'Share link creation failed');
       const link = `${window.location.origin}${window.location.pathname}?share=${json.shareToken}`;
       setShareUrl(link);
     } catch (err) {

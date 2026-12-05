@@ -6,6 +6,7 @@ import type {
   KnowledgeGraphNode,
   ResearchProject,
 } from '../types/apotheca.ts';
+import { isClientAbortError, readApiJson } from '../utils/apiClient.ts';
 
 interface KnowledgeGraphViewProps {
   project: ResearchProject | null;
@@ -75,12 +76,14 @@ export function KnowledgeGraphView({
         },
         body: JSON.stringify({ projectId: project.id, modelMode }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Knowledge graph extraction failed');
+      const json = await readApiJson<{ knowledgeGraph: KnowledgeGraphData }>(
+        res,
+        'Knowledge graph extraction failed'
+      );
       onGraphUpdated(json.knowledgeGraph);
       setSelectedNodeId(null);
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      if (!isClientAbortError(err)) {
         setError(err instanceof Error ? err.message : 'Failed to build graph');
       }
     } finally {

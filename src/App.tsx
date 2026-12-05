@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { AcademicModeView } from './components/AcademicModeView.tsx';
+import { AppUpdateButton } from './components/AppUpdateButton.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { ClinicalModulesView } from './components/ClinicalModulesView.tsx';
 import { ConnectView, type ConnectSubTab } from './components/ConnectView.tsx';
@@ -77,7 +78,15 @@ import {
   sendConnectMessageApi,
   type QueuedConnectMessage,
 } from './utils/connectClient.ts';
-import { useOnlineStatus } from './utils/pwa.ts';
+import { isClientAbortError, readApiJson, safeParseJsonResponse } from './utils/apiClient.ts';
+import {
+  applyAppUpdateNow,
+  checkForAppUpdatesNow,
+  setAppAutoUpdateBusy,
+  useAppAutoUpdate,
+  useOnlineStatus,
+  type AppAutoUpdateState,
+} from './utils/pwa.ts';
 import { reportClientError, safeExternalHref } from './utils/safeUrl.ts';
 import type {
   ConnectConversation,
@@ -256,6 +265,26 @@ export default function App() {
     useState<EvidenceComparisonResult | null>(null);
 
   const isOnline = useOnlineStatus();
+  const autoUpdate = useAppAutoUpdate();
+  const [manualUpdateNotice, setManualUpdateNotice] = useState<string | null>(null);
+  const manualUpdateTimerRef = useRef<number | null>(null);
+
+  const handleManualUpdateChecked = useCallback((state: AppAutoUpdateState) => {
+    if (manualUpdateTimerRef.current !== null) {
+      window.clearTimeout(manualUpdateTimerRef.current);
+      manualUpdateTimerRef.current = null;
+    }
+    if (state.updateReadyToReload || state.error) {
+      setManualUpdateNotice(null);
+      return;
+    }
+    const ver = state.serverVersion || state.clientVersion;
+    setManualUpdateNotice(`Apotheca Intelligence v${ver} is up to date.`);
+    manualUpdateTimerRef.current = window.setTimeout(() => {
+      setManualUpdateNotice(null);
+      manualUpdateTimerRef.current = null;
+    }, 6000);
+  }, []);
 
   // --- Apotheca Connect State ---
   const [connectSubTab, setConnectSubTab] = useState<ConnectSubTab>('messages');
@@ -352,6 +381,10 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
+    setAppAutoUpdateBusy(researchLoading || refreshingProject);
+  }, [researchLoading, refreshingProject]);
+
+  useEffect(() => {
     return () => {
       researchAbortRef.current?.abort();
     };
@@ -365,9 +398,8 @@ export default function App() {
       setSplashDismissed(true);
       setSharedToken(shareToken);
       fetch(`/api/shared/${encodeURIComponent(shareToken)}`)
-        .then(async (r) => {
-          const json = await r.json();
-          if (!r.ok) throw new Error(json.error || 'Shared report not found');
+        .then((r) => readApiJson<{ report: GeneratedReport }>(r, 'Shared report not found'))
+        .then((json) => {
           setSharedReport(json.report);
         })
         .catch((err) => {
@@ -520,7 +552,7 @@ export default function App() {
           fetch(`/api/projects/${encodeURIComponent(st.projectId)}`, {
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           })
-            .then((r) => (r.ok ? r.json() : null))
+            .then((r) => (r.ok ? safeParseJsonResponse<{ project?: ResearchProject }>(r) : null))
             .then((d) => {
               if (d?.project) {
                 setActiveProject(d.project);
@@ -569,7 +601,11 @@ export default function App() {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (!res.ok) return;
-      const json = await res.json();
+      const json = await safeParseJsonResponse<{
+        monitors?: ResearchMonitor[];
+        alerts?: MonitorAlert[];
+        runs?: MonitorRunLog[];
+      }>(res, 'Failed to load monitors');
       setMonitors(json.monitors ?? []);
       setAlerts(json.alerts ?? []);
       setMonitorRuns(json.runs ?? []);
@@ -583,9 +619,11 @@ export default function App() {
       const res = await fetch('/api/projects', {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const list = (json.projects ?? []) as ResearchProject[];
+      const json = await readApiJson<{ projects?: ResearchProject[] }>(
+        res,
+        'Unable to load research projects'
+      );
+      const list = json.projects ?? [];
       setProjects(list);
       if (list.length > 0 && !didAutoSelectRef.current) {
         didAutoSelectRef.current = true;
@@ -604,7 +642,10 @@ export default function App() {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (!res.ok) return;
-      const json = await res.json();
+      const json = await safeParseJsonResponse<{ reports?: GeneratedReport[] }>(
+        res,
+        'Failed to load reports'
+      );
       setReports(json.reports ?? []);
     } catch (err) {
       reportClientError('App.loadAllReports', err);
@@ -860,7 +901,7 @@ export default function App() {
       fetch(`/api/projects/${activeProject.id}`, {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => (r.ok ? safeParseJsonResponse<{ snapshots?: ProjectSnapshot[] }>(r) : null))
         .then((d) => {
           if (d && Array.isArray(d.snapshots)) setSnapshots(d.snapshots);
         })
@@ -897,7 +938,43 @@ export default function App() {
       timestamp: new Date().toISOString(),
     });
 
+    const runNonStreamingResearchFallback = async (): Promise<{
+      project: ResearchProject;
+      snapshots: ProjectSnapshot[];
+    }> => {
+      setProgressEvent({
+        stage: 'analyzing',
+        label: 'Completing Multi-Database Synthesis',
+        detail: 'Using direct non-streaming research fallback endpoint...',
+        progressPercent: 55,
+        timestamp: new Date().toISOString(),
+      });
+      const fallbackRes = await fetch('/api/research/run', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({ query: targetQuery, modelMode }),
+      });
+      const json = await readApiJson<{ project: ResearchProject; snapshots?: ProjectSnapshot[] }>(
+        fallbackRes,
+        'Unified research pipeline failed'
+      );
+      if (!json.project) {
+        throw new Error('Research execution did not return a project.');
+      }
+      return {
+        project: json.project,
+        snapshots: json.snapshots ?? [],
+      };
+    };
+
     try {
+      let finalProject: ResearchProject | null = null;
+      let finalSnapshots: ProjectSnapshot[] = [];
+
       const res = await fetch('/api/research/stream', {
         method: 'POST',
         signal: controller.signal,
@@ -908,57 +985,62 @@ export default function App() {
         body: JSON.stringify({ query: targetQuery, modelMode }),
       });
 
-      if (!res.ok || !res.body) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Unified research pipeline failed');
-      }
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !res.body || !contentType.includes('text/event-stream')) {
+        if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 404 || res.status === 429) {
+          await readApiJson(res, 'Unified research pipeline failed');
+        }
+        const fallback = await runNonStreamingResearchFallback();
+        finalProject = fallback.project;
+        finalSnapshots = fallback.snapshots;
+      } else {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let finalProject: ResearchProject | null = null;
-      let finalSnapshots: ProjectSnapshot[] = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+          const chunks = buffer.split('\n\n');
+          buffer = chunks.pop() || '';
 
-        const chunks = buffer.split('\n\n');
-        buffer = chunks.pop() || '';
-
-        for (const chunk of chunks) {
-          const lines = chunk.split('\n');
-          for (const line of lines) {
-            if (!line.startsWith('data:')) continue;
-            const jsonStr = line.slice(5).trim();
-            if (!jsonStr) continue;
-            let parsed: {
-              type: 'progress' | 'complete' | 'error';
-              event?: ResearchProgressEvent;
-              project?: ResearchProject;
-              snapshots?: ProjectSnapshot[];
-              error?: string;
-            };
-            try {
-              parsed = JSON.parse(jsonStr);
-            } catch {
-              continue;
-            }
-            if (parsed.type === 'progress' && parsed.event) {
-              setProgressEvent(parsed.event);
-            } else if (parsed.type === 'error') {
-              throw new Error(parsed.error || 'Research execution failed');
-            } else if (parsed.type === 'complete' && parsed.project) {
-              finalProject = parsed.project;
-              finalSnapshots = parsed.snapshots ?? [];
+          for (const chunk of chunks) {
+            const lines = chunk.split('\n');
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr) continue;
+              let parsed: {
+                type: 'progress' | 'complete' | 'error';
+                event?: ResearchProgressEvent;
+                project?: ResearchProject;
+                snapshots?: ProjectSnapshot[];
+                error?: string;
+              };
+              try {
+                parsed = JSON.parse(jsonStr);
+              } catch {
+                continue;
+              }
+              if (parsed.type === 'progress' && parsed.event) {
+                setProgressEvent(parsed.event);
+              } else if (parsed.type === 'error') {
+                throw new Error(parsed.error || 'Research execution failed');
+              } else if (parsed.type === 'complete' && parsed.project) {
+                finalProject = parsed.project;
+                finalSnapshots = parsed.snapshots ?? [];
+              }
             }
           }
         }
-      }
 
-      if (!finalProject) {
-        throw new Error('Research stream finished without returning a completed project.');
+        if (!finalProject) {
+          const fallback = await runNonStreamingResearchFallback();
+          finalProject = fallback.project;
+          finalSnapshots = fallback.snapshots;
+        }
       }
 
       didAutoSelectRef.current = true;
@@ -968,7 +1050,7 @@ export default function App() {
       setStandaloneComparison(null);
       navigate({ tab: 'research', mode: 'research', project: finalProject });
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (isClientAbortError(err)) {
         return;
       }
       setResearchError(err instanceof Error ? err.message : 'Research execution failed');
@@ -994,9 +1076,12 @@ export default function App() {
         },
         body: JSON.stringify({ modelMode }),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Project refresh failed');
-      const updated = json.project as ResearchProject;
+      const json = await readApiJson<{
+        project: ResearchProject;
+        snapshots?: ProjectSnapshot[];
+        diffSummary?: string;
+      }>(res, 'Project refresh failed');
+      const updated = json.project;
       setActiveProject(updated);
       setSnapshots(json.snapshots ?? []);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
@@ -1021,7 +1106,7 @@ export default function App() {
         method: 'DELETE',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
-      if (!res.ok) throw new Error('Failed to delete project');
+      await readApiJson<{ ok: boolean }>(res, 'Failed to delete project');
       setProjects((prev) => prev.filter((p) => p.id !== id));
       if (activeProject?.id === id) {
         navigate({ tab: 'research', project: null });
@@ -1052,10 +1137,7 @@ export default function App() {
           runImmediately: true,
         }),
       });
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to add research monitor');
-      }
+      await readApiJson(res, 'Failed to add research monitor');
       await loadMonitoringData();
       navigate({ tab: 'monitoring' });
     } catch (err) {
@@ -1109,7 +1191,7 @@ export default function App() {
       fetch(`/api/projects/${encodeURIComponent(target.projectId)}`, {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => (r.ok ? safeParseJsonResponse<{ project?: ResearchProject }>(r) : null))
         .then((d) => {
           if (d?.project) handleSelectProject(d.project);
         })
@@ -1282,6 +1364,8 @@ export default function App() {
               )}
             </button>
 
+            <AppUpdateButton headerStyle onCheckComplete={handleManualUpdateChecked} />
+
             <button
               type="button"
               onClick={() => {
@@ -1419,6 +1503,8 @@ export default function App() {
             >
               {darkMode ? <Sun className="h-3.5 w-3.5 text-[#F5C84C]" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
+
+            <AppUpdateButton compact onCheckComplete={handleManualUpdateChecked} />
 
             <PWAInstallButton compact />
 
@@ -1623,6 +1709,79 @@ export default function App() {
 
         {/* Primary Intelligence Stage */}
         <main className="min-w-0 flex-1 p-3.5 sm:p-6">
+          {(autoUpdate.updateReadyToReload || autoUpdate.error || manualUpdateNotice) && (
+            <div
+              role="status"
+              className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
+                autoUpdate.updateReadyToReload
+                  ? 'border-[#20B78A]/40 bg-[#20B78A]/10 text-[#105E47] dark:border-[#20B78A]/50 dark:bg-[#15233A] dark:text-[#20B78A]'
+                  : autoUpdate.error
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-[#DCE3ED] bg-white text-[#101B2D] dark:border-[#233552] dark:bg-[#15233A] dark:text-[#F5F7FA]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {autoUpdate.updateReadyToReload || autoUpdate.error ? (
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 shrink-0 ${autoUpdate.checking ? 'animate-spin' : ''}`}
+                  />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#20B78A]" />
+                )}
+                <span>
+                  {autoUpdate.updateReadyToReload
+                    ? autoUpdate.autoReloadDeferred
+                      ? 'New Apotheca Intelligence update ready — applying automatically once current research finishes.'
+                      : 'New Apotheca Intelligence update ready — refreshing app automatically...'
+                    : autoUpdate.error
+                      ? `Auto-update check warning: ${autoUpdate.error}`
+                      : manualUpdateNotice}
+                </span>
+              </div>
+              {autoUpdate.updateReadyToReload ? (
+                <button
+                  type="button"
+                  onClick={() => void applyAppUpdateNow()}
+                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-xl bg-[#20B78A] px-3 py-1 text-[11px] font-semibold text-white hover:opacity-95"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Reload Now</span>
+                </button>
+              ) : autoUpdate.error ? (
+                <button
+                  type="button"
+                  onClick={() => void checkForAppUpdatesNow(true)}
+                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-xl bg-[#247BFA] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#1A68DE]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry Check</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsSection('updates');
+                      setManualUpdateNotice(null);
+                      navigate({ tab: 'settings', mobileNavOpen: false });
+                    }}
+                    className="inline-flex min-h-[30px] items-center gap-1.5 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-3 py-1 text-[11px] font-semibold text-[#101B2D] hover:border-[#247BFA] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]"
+                  >
+                    <span>Update Center</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManualUpdateNotice(null)}
+                    aria-label="Dismiss update status"
+                    className="rounded-lg p-1 text-[#6C7D96] hover:text-[#101B2D] dark:text-[#AAB5C4]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {activeTab === 'dashboard' && (
             <DashboardView
               user={currentUser}
@@ -1655,6 +1814,7 @@ export default function App() {
                 navigate({ tab: 'connect' });
               }}
               onOpenAllModules={() => navigate({ mobileNavOpen: true })}
+              onUpdateCheckComplete={handleManualUpdateChecked}
             />
           )}
 
@@ -2621,6 +2781,21 @@ export default function App() {
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSection('updates');
+                  navigate({ tab: 'settings', mobileNavOpen: false });
+                }}
+                className={`flex min-h-[44px] items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-semibold ${
+                  activeTab === 'settings' && settingsSection === 'updates'
+                    ? 'border-[#247BFA] bg-[#247BFA] text-white'
+                    : 'border-[#DCE3ED] bg-[#F5F7FA] text-[#101B2D] dark:border-[#233552] dark:bg-[#101B2D] dark:text-[#F5F7FA]'
+                }`}
+              >
+                <RefreshCw className="h-4 w-4 shrink-0 text-[#20B78A]" />
+                <span className="truncate">Update Center</span>
+              </button>
             </div>
           </div>
         </div>

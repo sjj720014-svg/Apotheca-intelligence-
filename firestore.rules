@@ -1,0 +1,372 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['researcher', 'clinician', 'educator']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'defaultMode',
+          'defaultModelMode',
+          'defaultCitationStyle',
+          'defaultLanguage',
+          'darkMode',
+          'humanizerEnabled',
+          'preferredWritingStyle',
+          'autoScientificVerification',
+          'autoReferenceVerification',
+          'showOriginalVsRevised',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'defaultMode',
+          'defaultModelMode',
+          'defaultCitationStyle',
+          'defaultLanguage',
+          'darkMode',
+          'humanizerEnabled',
+          'preferredWritingStyle',
+          'autoScientificVerification',
+          'autoReferenceVerification',
+          'showOriginalVsRevised',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.defaultMode in ['research', 'discovery', 'clinical', 'academic']
+        && data.defaultModelMode in [
+          'gemini-4-hydrogen',
+          'gemini-3.1-flash-lite',
+          'gemini-4-neon',
+          'gemini-4-carbon'
+        ]
+        && data.defaultCitationStyle in ['Vancouver', 'APA']
+        && data.defaultLanguage is string && data.defaultLanguage.size() >= 1 && data.defaultLanguage.size() <= 40
+        && data.darkMode is bool
+        && data.humanizerEnabled is bool
+        && data.preferredWritingStyle in [
+          'Academic Research',
+          'Professional Scientific',
+          'University Student',
+          'Clinical Research',
+          'Simple Educational',
+          'Formal Technical'
+        ]
+        && data.autoScientificVerification is bool
+        && data.autoReferenceVerification is bool
+        && data.showOriginalVsRevised is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResearchProject(data, userId, projectId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'query',
+          'medication',
+          'disease',
+          'drugClass',
+          'version',
+          'lastVerifiedAt',
+          'data',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'query',
+          'medication',
+          'disease',
+          'drugClass',
+          'version',
+          'lastVerifiedAt',
+          'data',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == projectId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 2000
+        && data.medication is string && data.medication.size() >= 1 && data.medication.size() <= 200
+        && data.disease is string && data.disease.size() >= 1 && data.disease.size() <= 240
+        && data.drugClass is string && data.drugClass.size() >= 1 && data.drugClass.size() <= 240
+        && data.version is int && data.version >= 1 && data.version <= 10000
+        && data.lastVerifiedAt is string && data.lastVerifiedAt.size() >= 1 && data.lastVerifiedAt.size() <= 64
+        && data.data is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResearchMonitor(data, userId, monitorId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'targetName',
+          'targetType',
+          'query',
+          'frequency',
+          'enabled',
+          'lastStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'targetName',
+          'targetType',
+          'query',
+          'frequency',
+          'enabled',
+          'lastStatus',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == monitorId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 240
+        && data.targetType in ['medication', 'disease', 'drug_class', 'clinical_trial_topic']
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 500
+        && data.frequency in ['daily', 'weekly', 'monthly']
+        && data.enabled is bool
+        && data.lastStatus in ['ok', 'error', 'never_run']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKeywordsList(listVal) {
+      return listVal is list
+        && listVal.size() <= 30
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 120));
+    }
+
+    function isValidResearchReport(data, userId, reportId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'projectId',
+          'title',
+          'subtitle',
+          'citationStyle',
+          'language',
+          'keywords',
+          'sections',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'projectId',
+          'title',
+          'subtitle',
+          'citationStyle',
+          'language',
+          'keywords',
+          'sections',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == reportId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.projectId is string && data.projectId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.subtitle is string && data.subtitle.size() <= 400
+        && data.citationStyle in ['Vancouver', 'APA']
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && isValidKeywordsList(data.keywords)
+        && data.sections is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'email', 'updatedAt']);
+      allow delete: if false;
+
+      match /preferences/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(prefId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(prefId)
+          && isOwner(userId)
+          && isValidUserPreferences(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'defaultMode',
+            'defaultModelMode',
+            'defaultCitationStyle',
+            'defaultLanguage',
+            'darkMode',
+            'humanizerEnabled',
+            'preferredWritingStyle',
+            'autoScientificVerification',
+            'autoReferenceVerification',
+            'showOriginalVsRevised',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidResearchProject(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(projectId)
+          && isOwner(userId)
+          && isValidResearchProject(incoming(), userId, projectId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'query',
+            'medication',
+            'disease',
+            'drugClass',
+            'version',
+            'lastVerifiedAt',
+            'data',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+      }
+
+      match /monitors/{monitorId} {
+        allow get: if isValidId(userId) && isValidId(monitorId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(monitorId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidResearchMonitor(incoming(), userId, monitorId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(monitorId)
+          && isOwner(userId)
+          && isValidResearchMonitor(incoming(), userId, monitorId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'targetName',
+            'targetType',
+            'query',
+            'frequency',
+            'enabled',
+            'lastStatus',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(monitorId) && isOwner(userId);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(reportId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidResearchReport(incoming(), userId, reportId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(reportId)
+          && isOwner(userId)
+          && isValidResearchReport(incoming(), userId, reportId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectId',
+            'title',
+            'subtitle',
+            'citationStyle',
+            'language',
+            'keywords',
+            'sections',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+      }
+    }
+  }
+}

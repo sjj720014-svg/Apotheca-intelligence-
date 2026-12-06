@@ -41,6 +41,24 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render(): ReactNode {
     if (this.state.hasError) {
+      let displayMessage = this.state.errorMessage;
+      let firestoreDetails: { operationType?: string; path?: string | null; error?: string } | null = null;
+      if (displayMessage.startsWith('{') && displayMessage.includes('"operationType"')) {
+        try {
+          const parsed = JSON.parse(displayMessage) as {
+            operationType?: string;
+            path?: string | null;
+            error?: string;
+          };
+          if (parsed && parsed.operationType) {
+            firestoreDetails = parsed;
+            displayMessage = parsed.error || displayMessage;
+          }
+        } catch {
+          // keep original string
+        }
+      }
+
       return (
         <div className="flex min-h-screen items-center justify-center bg-[#F5F7FA] p-6 text-[#101B2D] dark:bg-[#101B2D] dark:text-[#F5F7FA]">
           <div className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 shadow-sm dark:border-rose-900/60 dark:bg-[#15233A]">
@@ -53,10 +71,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   Apotheca Intelligence Recovered from an Unexpected View Error
                 </h1>
                 <p className="mt-1 text-xs leading-relaxed text-[#4B5B73] dark:text-[#AAB5C4]">
-                  Your saved SQLite research projects, reports, and active monitors remain safely stored. You can retry rendering the current screen or reload the workspace.
+                  {firestoreDetails
+                    ? `Cloud sync (${firestoreDetails.operationType}${firestoreDetails.path ? ` on ${firestoreDetails.path}` : ''}) encountered a permission or configuration issue. Your local research workspace remains safe.`
+                    : 'Your saved research projects, reports, and active monitors remain safely stored. You can retry rendering the current screen or reload the workspace.'}
                 </p>
-                <div className="mt-3 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] p-3 font-mono text-[11px] text-rose-800 dark:border-[#233552] dark:bg-[#0D1625] dark:text-rose-300">
-                  {this.state.errorMessage}
+                <div className="mt-3 break-words rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] p-3 font-mono text-[11px] text-rose-800 dark:border-[#233552] dark:bg-[#0D1625] dark:text-rose-300">
+                  {displayMessage}
                 </div>
               </div>
             </div>

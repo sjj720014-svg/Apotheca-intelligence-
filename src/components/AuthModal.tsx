@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
+import { signInWithPopup } from 'firebase/auth';
 import { Activity, LogOut, Settings, ShieldCheck, User, X } from 'lucide-react';
+import { auth, googleProvider } from '../firebase.ts';
+import {
+  ensureUserProfileDoc,
+  loadPreferencesFromFirestore,
+  savePreferencesToFirestore,
+} from '../utils/firestoreSync.ts';
 import type {
   CitationStyle,
   GeminiModelMode,
@@ -90,29 +97,57 @@ export function AuthModal({
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      const profile = await ensureUserProfileDoc(credential.user);
+      if (!profile) {
+        throw new Error('A verified Google email address is required for cloud sync.');
+      }
+      const cloudPrefs = (await loadPreferencesFromFirestore()) ?? localPrefs;
+      setLocalPrefs(cloudPrefs);
+      onAuthSuccess('', profile, cloudPrefs);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSavePrefs = async (e: React.FormEvent) => {
     e.preventDefault();
     setPrefMessage(null);
-    if (!token) {
+    setError(null);
+    const hasFirebaseUser = Boolean(auth.currentUser?.emailVerified);
+    if (!token && !hasFirebaseUser) {
       onPreferencesUpdated(localPrefs);
       setPrefMessage('Workspace and Humanizer preferences applied for this session.');
       return;
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/preferences', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(localPrefs),
-      });
-      const json = await readApiJson<{ preferences: UserPreferences }>(
-        res,
-        'Failed to save preferences'
-      );
-      onPreferencesUpdated(json.preferences);
+      let nextPrefs = localPrefs;
+      if (token) {
+        const res = await fetch('/api/preferences', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(localPrefs),
+        });
+        const json = await readApiJson<{ preferences: UserPreferences }>(
+          res,
+          'Failed to save preferences'
+        );
+        nextPrefs = json.preferences;
+      }
+      if (hasFirebaseUser) {
+        nextPrefs = await savePreferencesToFirestore(nextPrefs);
+      }
+      onPreferencesUpdated(nextPrefs);
       setPrefMessage('Preferences saved to your researcher profile.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save preferences');
@@ -148,6 +183,16 @@ export function AuthModal({
 
         {!user ? (
           <div className="mt-4 space-y-4">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={loading}
+              className="flex min-h-[42px] w-full items-center justify-center gap-2.5 rounded-xl border border-[#DCE3ED] bg-[#F5F7FA] px-4 py-2 text-xs font-semibold text-[#101B2D] transition-colors hover:border-[#247BFA] hover:bg-white disabled:opacity-50 dark:border-[#233552] dark:bg-[#0D1625] dark:text-[#F5F7FA] dark:hover:border-[#247BFA]"
+            >
+              <ShieldCheck className="h-4 w-4 text-[#247BFA]" />
+              <span>Continue with Google (Cloud Sync)</span>
+            </button>
+
             <div className="flex gap-2 border-b border-[#DCE3ED] pb-3 dark:border-[#233552]">
               <button
                 type="button"
@@ -457,7 +502,9 @@ export function AuthModal({
               disabled={loading}
               className="min-h-[38px] rounded-xl bg-[#247BFA] px-4 py-2 font-semibold text-white hover:bg-[#1A68DE]"
             >
-              {token ? 'Save Preferences to Profile' : 'Apply Session Settings'}
+              {token || auth.currentUser?.emailVerified
+                ? 'Save Preferences to Profile'
+                : 'Apply Session Settings'}
             </button>
           </div>
         </form>

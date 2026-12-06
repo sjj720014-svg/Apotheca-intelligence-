@@ -18,6 +18,8 @@ import type {
   ResearchMonitor,
 } from '../types/apotheca.ts';
 import { readApiJson } from '../utils/apiClient.ts';
+import { auth } from '../firebase.ts';
+import { deleteMonitorFromFirestore, syncMonitorToFirestore } from '../utils/firestoreSync.ts';
 import { safeExternalHref } from '../utils/safeUrl.ts';
 
 interface MonitoringDashboardViewProps {
@@ -88,8 +90,14 @@ export function MonitoringDashboardView({
           runImmediately: true,
         }),
       });
-      const json = await readApiJson<{ error?: string }>(res, 'Failed to create monitor');
+      const json = await readApiJson<{ error?: string; monitor?: ResearchMonitor }>(
+        res,
+        'Failed to create monitor'
+      );
       if (json.error) setError(json.error);
+      if (json.monitor && auth.currentUser?.emailVerified) {
+        void syncMonitorToFirestore(json.monitor).catch(() => {});
+      }
       setTargetName('');
       setQuery('');
       await onRefreshData();
@@ -129,6 +137,9 @@ export function MonitoringDashboardView({
         body: JSON.stringify({ enabled: !m.enabled }),
       });
       if (!res.ok) throw new Error('Failed to update monitor status');
+      if (auth.currentUser?.emailVerified) {
+        void syncMonitorToFirestore({ ...m, enabled: !m.enabled }).catch(() => {});
+      }
       await onRefreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to toggle monitor');
@@ -147,6 +158,10 @@ export function MonitoringDashboardView({
         body: JSON.stringify({ frequency: freq }),
       });
       if (!res.ok) throw new Error('Failed to update monitor schedule');
+      const existing = monitors.find((m) => m.id === id);
+      if (existing && auth.currentUser?.emailVerified) {
+        void syncMonitorToFirestore({ ...existing, frequency: freq }).catch(() => {});
+      }
       await onRefreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update schedule');
@@ -161,6 +176,9 @@ export function MonitoringDashboardView({
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       });
       if (!res.ok) throw new Error('Failed to remove monitor');
+      if (auth.currentUser?.emailVerified) {
+        void deleteMonitorFromFirestore(id).catch(() => {});
+      }
       await onRefreshData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove monitor');

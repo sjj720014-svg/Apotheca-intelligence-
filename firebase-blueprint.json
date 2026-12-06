@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated researcher profile synced from Firebase Auth.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["researcher", "clinician", "educator"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user Apotheca Intelligence workspace and Humanizer defaults.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "defaultMode": {
+          "type": "string",
+          "enum": ["research", "discovery", "clinical", "academic"]
+        },
+        "defaultModelMode": {
+          "type": "string",
+          "enum": [
+            "gemini-4-hydrogen",
+            "gemini-3.1-flash-lite",
+            "gemini-4-neon",
+            "gemini-4-carbon"
+          ]
+        },
+        "defaultCitationStyle": {
+          "type": "string",
+          "enum": ["Vancouver", "APA"]
+        },
+        "defaultLanguage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "darkMode": {
+          "type": "boolean"
+        },
+        "humanizerEnabled": {
+          "type": "boolean"
+        },
+        "preferredWritingStyle": {
+          "type": "string",
+          "enum": [
+            "Academic Research",
+            "Professional Scientific",
+            "University Student",
+            "Clinical Research",
+            "Simple Educational",
+            "Formal Technical"
+          ]
+        },
+        "autoScientificVerification": {
+          "type": "boolean"
+        },
+        "autoReferenceVerification": {
+          "type": "boolean"
+        },
+        "showOriginalVsRevised": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "defaultMode",
+        "defaultModelMode",
+        "defaultCitationStyle",
+        "defaultLanguage",
+        "darkMode",
+        "humanizerEnabled",
+        "preferredWritingStyle",
+        "autoScientificVerification",
+        "autoReferenceVerification",
+        "showOriginalVsRevised",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResearchProjectDoc": {
+      "title": "ResearchProjectDoc",
+      "description": "Persisted pharmaceutical research dossier owned by a researcher.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "medication": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "disease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "drugClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "version": {
+          "type": "integer"
+        },
+        "lastVerifiedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "data": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "query",
+        "medication",
+        "disease",
+        "drugClass",
+        "version",
+        "lastVerifiedAt",
+        "data",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResearchMonitorDoc": {
+      "title": "ResearchMonitorDoc",
+      "description": "Automated research surveillance monitor configuration.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["medication", "disease", "drug_class", "clinical_trial_topic"]
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "lastStatus": {
+          "type": "string",
+          "enum": ["ok", "error", "never_run"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "targetName",
+        "targetType",
+        "query",
+        "frequency",
+        "enabled",
+        "lastStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GeneratedReportDoc": {
+      "title": "GeneratedReportDoc",
+      "description": "Generated academic report stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "citationStyle": {
+          "type": "string",
+          "enum": ["Vancouver", "APA"]
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "keywords": {
+          "type": "array"
+        },
+        "sections": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "projectId",
+        "title",
+        "subtitle",
+        "citationStyle",
+        "language",
+        "keywords",
+        "sections",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile (strictly owner-only read/write, PII isolated)."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User workspace and Humanizer AI preferences."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ResearchProjectDoc" },
+      "description": "Saved pharmaceutical research dossiers."
+    },
+    "/users/{userId}/monitors/{monitorId}": {
+      "schema": { "$ref": "#/entities/ResearchMonitorDoc" },
+      "description": "User research surveillance monitors."
+    },
+    "/users/{userId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/GeneratedReportDoc" },
+      "description": "Saved academic reports."
+    }
+  }
+}

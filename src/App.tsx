@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   Activity,
   AlertCircle,
@@ -38,6 +39,18 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { auth } from './firebase.ts';
+import {
+  deleteProjectFromFirestore,
+  ensureUserProfileDoc,
+  loadMonitorsFromFirestore,
+  loadPreferencesFromFirestore,
+  loadProjectsFromFirestore,
+  loadReportsFromFirestore,
+  syncMonitorToFirestore,
+  syncProjectToFirestore,
+  syncReportToFirestore,
+} from './utils/firestoreSync.ts';
 import { AcademicModeView } from './components/AcademicModeView.tsx';
 import { AppUpdateButton } from './components/AppUpdateButton.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
@@ -223,9 +236,11 @@ export default function App() {
     }
   }, []);
 
-  // In-memory auth session token
+  // In-memory auth session token & Firebase Auth state
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>({
     defaultMode: 'research',
     defaultModelMode: 'gemini-3.1-flash-lite',
@@ -613,7 +628,17 @@ export default function App() {
         alerts?: MonitorAlert[];
         runs?: MonitorRunLog[];
       }>(res, 'Failed to load monitors');
-      setMonitors(json.monitors ?? []);
+      const backendMonitors = json.monitors ?? [];
+      if (auth.currentUser?.emailVerified) {
+        const cloudMonitors = await loadMonitorsFromFirestore().catch(() => []);
+        const byId = new Map(backendMonitors.map((m) => [m.id, m]));
+        for (const cm of cloudMonitors) {
+          if (!byId.has(cm.id)) byId.set(cm.id, cm);
+        }
+        setMonitors(Array.from(byId.values()));
+      } else {
+        setMonitors(backendMonitors);
+      }
       setAlerts(json.alerts ?? []);
       setMonitorRuns(json.runs ?? []);
     } catch (err) {
@@ -704,6 +729,71 @@ export default function App() {
       reportClientError('App.loadConnectPrefs', err);
     }
   }, [authToken]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setFirebaseAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const profile = await ensureUserProfileDoc(firebaseUser);
+        if (cancelled) return;
+        if (profile) {
+          setCurrentUser((prev) => prev ?? profile);
+        }
+        const [cloudPrefs, cloudProjects, cloudMonitors, cloudReports] = await Promise.all([
+          loadPreferencesFromFirestore(),
+          loadProjectsFromFirestore(),
+          loadMonitorsFromFirestore(),
+          loadReportsFromFirestore(),
+        ]);
+        if (cancelled) return;
+        if (cloudPrefs) {
+          setPreferences(cloudPrefs);
+          setModelMode(cloudPrefs.defaultModelMode);
+          setDarkMode(cloudPrefs.darkMode);
+          setActiveMode(cloudPrefs.defaultMode);
+        }
+        if (cloudProjects.length > 0) {
+          setProjects((prev) => {
+            const byId = new Map(prev.map((p) => [p.id, p]));
+            for (const cp of cloudProjects) byId.set(cp.id, cp);
+            return Array.from(byId.values()).sort(
+              (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+            );
+          });
+        }
+        if (cloudMonitors.length > 0) {
+          setMonitors((prev) => {
+            const byId = new Map(prev.map((m) => [m.id, m]));
+            for (const cm of cloudMonitors) byId.set(cm.id, cm);
+            return Array.from(byId.values());
+          });
+        }
+        if (cloudReports.length > 0) {
+          setReports((prev) => {
+            const byId = new Map(prev.map((r) => [r.id, r]));
+            for (const cr of cloudReports) byId.set(cr.id, cr);
+            return Array.from(byId.values()).sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            );
+          });
+        }
+      } catch (err) {
+        reportClientError('App.firebaseHydrate', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseAuthReady, firebaseUser?.uid]);
 
   useEffect(() => {
     Promise.allSettled([
@@ -1229,6 +1319,11 @@ export default function App() {
       setSnapshots(finalSnapshots);
       setStandaloneStructure(null);
       setStandaloneComparison(null);
+      if (auth.currentUser?.emailVerified) {
+        void syncProjectToFirestore(finalProject!).catch((err) =>
+          reportClientError('Firestore.syncProject', err)
+        );
+      }
       navigate({ tab: 'research', mode: 'research', project: finalProject });
     } catch (err) {
       if (isClientAbortError(err)) {
@@ -1268,6 +1363,11 @@ export default function App() {
       setSnapshots(json.snapshots ?? []);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       setDiffBanner(json.diffSummary || 'Project refreshed against live scientific databases.');
+      if (auth.currentUser?.emailVerified) {
+        void syncProjectToFirestore(updated).catch((err) =>
+          reportClientError('Firestore.refreshProject', err)
+        );
+      }
     } catch (err) {
       setResearchError(err instanceof Error ? err.message : 'Refresh failed');
     } finally {
@@ -1290,6 +1390,11 @@ export default function App() {
       });
       await readApiJson<{ ok: boolean }>(res, 'Failed to delete project');
       setProjects((prev) => prev.filter((p) => p.id !== id));
+      if (auth.currentUser?.emailVerified) {
+        void deleteProjectFromFirestore(id).catch((err) =>
+          reportClientError('Firestore.deleteProject', err)
+        );
+      }
       if (activeProject?.id === id) {
         navigate({ tab: 'research', project: null });
       }
@@ -1319,7 +1424,15 @@ export default function App() {
           runImmediately: true,
         }),
       });
-      await readApiJson(res, 'Failed to add research monitor');
+      const created = await readApiJson<{ monitor?: ResearchMonitor }>(
+        res,
+        'Failed to add research monitor'
+      );
+      if (created?.monitor && auth.currentUser?.emailVerified) {
+        void syncMonitorToFirestore(created.monitor).catch((err) =>
+          reportClientError('Firestore.syncMonitor', err)
+        );
+      }
       await loadMonitoringData();
       navigate({ tab: 'monitoring' });
     } catch (err) {
@@ -2023,6 +2136,11 @@ export default function App() {
               onReportGenerated={(rep) => {
                 setReports((prev) => [rep, ...prev.filter((r) => r.id !== rep.id)]);
                 setSelectedReportId(rep.id);
+                if (auth.currentUser?.emailVerified) {
+                  void syncReportToFirestore(rep).catch((err) =>
+                    reportClientError('Firestore.syncReport', err)
+                  );
+                }
               }}
               onOpenReport={(rep) => {
                 setSelectedReportId(rep.id);
@@ -2645,6 +2763,11 @@ export default function App() {
               onReportGenerated={(rep) => {
                 setReports((prev) => [rep, ...prev.filter((r) => r.id !== rep.id)]);
                 setSelectedReportId(rep.id);
+                if (auth.currentUser?.emailVerified) {
+                  void syncReportToFirestore(rep).catch((err) =>
+                    reportClientError('Firestore.syncReport', err)
+                  );
+                }
                 void loadConnectNotifications();
               }}
               onOpenHumanizer={handleOpenHumanizerWithText}
@@ -2812,7 +2935,7 @@ export default function App() {
                 didAutoSelectRef.current = false;
                 setActiveProject(null);
                 setSelectedReportId(null);
-                setAuthToken(token);
+                setAuthToken(token || null);
                 setCurrentUser(user);
                 setPreferences(prefs);
                 setModelMode(prefs.defaultModelMode);
@@ -2825,6 +2948,9 @@ export default function App() {
                     method: 'POST',
                     headers: { Authorization: `Bearer ${authToken}` },
                   }).catch((err) => reportClientError('App.onLogout', err));
+                }
+                if (auth.currentUser) {
+                  await signOut(auth).catch((err) => reportClientError('App.firebaseSignOut', err));
                 }
                 didAutoSelectRef.current = false;
                 setActiveProject(null);
@@ -3024,7 +3150,7 @@ export default function App() {
           didAutoSelectRef.current = false;
           setActiveProject(null);
           setSelectedReportId(null);
-          setAuthToken(token);
+          setAuthToken(token || null);
           setCurrentUser(user);
           setPreferences(prefs);
           setModelMode(prefs.defaultModelMode);
@@ -3038,6 +3164,9 @@ export default function App() {
               method: 'POST',
               headers: { Authorization: `Bearer ${authToken}` },
             }).catch((err) => reportClientError('App.onLogout', err));
+          }
+          if (auth.currentUser) {
+            await signOut(auth).catch((err) => reportClientError('App.firebaseSignOut', err));
           }
           didAutoSelectRef.current = false;
           setActiveProject(null);

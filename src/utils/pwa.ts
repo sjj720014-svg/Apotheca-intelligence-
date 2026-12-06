@@ -198,50 +198,57 @@ export function initAppAutoUpdater(): void {
   patchAutoUpdateState({ swSupported });
 
   if (swSupported) {
-    try {
-      let hadController = Boolean(navigator.serviceWorker.controller);
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!hadController) {
-          hadController = true;
-          return;
-        }
-        patchAutoUpdateState({
-          updateAvailable: true,
-          updateReadyToReload: true,
-          updateSource: 'service_worker',
-        });
-        maybeAutoApplyWhenIdle();
-      });
-
-      updateSwFn = registerSW({
-        immediate: true,
-        onRegisteredSW(_swUrl, registration) {
-          swRegistrationRef = registration ?? null;
-          patchAutoUpdateState({
-            swRegistered: Boolean(registration),
-            updateAvailable: Boolean(registration?.waiting),
-            updateReadyToReload: Boolean(registration?.waiting),
-          });
-        },
-        onNeedRefresh() {
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => undefined);
+    } else {
+      try {
+        let hadController = Boolean(navigator.serviceWorker.controller);
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!hadController) {
+            hadController = true;
+            return;
+          }
           patchAutoUpdateState({
             updateAvailable: true,
             updateReadyToReload: true,
             updateSource: 'service_worker',
           });
           maybeAutoApplyWhenIdle();
-        },
-        onOfflineReady() {
-          patchAutoUpdateState({ swRegistered: true });
-        },
-        onRegisterError(err) {
-          patchAutoUpdateState({
-            error: err instanceof Error ? err.message : 'Service worker registration failed',
-          });
-        },
-      });
-    } catch {
-      // Non-fatal in environments where virtual:pwa-register is unavailable
+        });
+
+        updateSwFn = registerSW({
+          immediate: true,
+          onRegisteredSW(_swUrl, registration) {
+            swRegistrationRef = registration ?? null;
+            patchAutoUpdateState({
+              swRegistered: Boolean(registration),
+              updateAvailable: Boolean(registration?.waiting),
+              updateReadyToReload: Boolean(registration?.waiting),
+            });
+          },
+          onNeedRefresh() {
+            patchAutoUpdateState({
+              updateAvailable: true,
+              updateReadyToReload: true,
+              updateSource: 'service_worker',
+            });
+            maybeAutoApplyWhenIdle();
+          },
+          onOfflineReady() {
+            patchAutoUpdateState({ swRegistered: true });
+          },
+          onRegisterError(err) {
+            patchAutoUpdateState({
+              error: err instanceof Error ? err.message : 'Service worker registration failed',
+            });
+          },
+        });
+      } catch {
+        // Non-fatal in environments where virtual:pwa-register is unavailable
+      }
     }
   }
 
